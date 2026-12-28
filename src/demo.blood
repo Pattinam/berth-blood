@@ -1,0 +1,250 @@
+/// `berth --demo`: two computers that do not exist, for pictures, for tests, and to try berth
+/// without Podman. Nothing of yours is read or written.
+namespace berth.demo
+
+pub const OTHER: str = "attic"
+
+/// Name, image, memory in MB, processor in percent, and its port outside and inside and whether
+/// that is open to the network, if it has one.
+priv struct Made {
+    name: str, image: str, mb: u64, cpu: f32, host: u32 = 0, inside: u32 = 0, open: bool = false
+}
+
+priv struct Group { project: str, folder: str, up: bool, boxes: Vec<Made> }
+
+priv fn groups(key: str) -> Vec<Group> {
+    if key.is_empty() {
+        [
+            Group { project: "bakery", folder: "/home/you/src/bakery", up: true, boxes: [
+                Made {
+                    name: "keycloak"
+                    image: "quay.io/keycloak/keycloak:26.8"
+                    mb: 684
+                    cpu: 1.1
+                    host: 8180
+                    inside: 8080
+                },
+                Made {
+                    name: "mongodb"
+                    image: "docker.io/library/mongo:9.0"
+                    mb: 318
+                    cpu: 0.8
+                    host: 27017
+                    inside: 27017
+                    open: true
+                },
+                Made {
+                    name: "web"
+                    image: "localhost/bakery:latest"
+                    mb: 212
+                    cpu: 3.4
+                    host: 8000
+                    inside: 8000
+                },
+                Made {
+                    name: "postgres"
+                    image: "docker.io/library/postgres:18-alpine"
+                    mb: 96
+                    cpu: 0.3
+                },
+                Made { name: "docs", image: "localhost/bakery-docs:latest", mb: 14, cpu: 0.0 },
+            ] },
+            Group { project: "printer", folder: "", up: true, boxes: [
+                Made {
+                    name: "printer"
+                    image: "docker.io/library/cups:2.4"
+                    mb: 402
+                    cpu: 0.6
+                    host: 8010
+                    inside: 8000
+                },
+                Made {
+                    name: "printer-queue", image: "docker.io/library/redis:8", mb: 188, cpu: 0.2
+                },
+            ] },
+            Group { project: "observatory", folder: "/home/you/src/observatory/deploy", up: false, boxes: [
+                Made {
+                    name: "camera"
+                    image: "localhost/camera:0.9"
+                    mb: 655
+                    cpu: 14.2
+                    host: 18080
+                    inside: 8080
+                },
+                Made {
+                    name: "catalogue", image: "docker.io/library/postgres:18", mb: 290, cpu: 1.9
+                },
+                Made { name: "dome", image: "localhost/dome:0.9", mb: 164, cpu: 0.4 },
+                Made { name: "weather", image: "localhost/weather:0.9", mb: 61, cpu: 0.1 },
+            ] },
+        ]
+    } else {
+        [
+            Group { project: "library", folder: "/home/you/library", up: true, boxes: [
+                Made {
+                    name: "search"
+                    image: "docker.io/opensearchproject/opensearch:3"
+                    mb: 1240
+                    cpu: 6.2
+                },
+                Made {
+                    name: "web"
+                    image: "localhost/library:4"
+                    mb: 380
+                    cpu: 2.1
+                    host: 8080
+                    inside: 8080
+                    open: true
+                },
+                Made {
+                    name: "covers"
+                    image: "docker.io/library/nginx:1.29"
+                    mb: 44
+                    cpu: 0.0
+                    host: 8081
+                    inside: 80
+                    open: true
+                },
+            ] },
+            Group { project: "music", folder: "", up: true, boxes: [
+                Made {
+                    name: "music"
+                    image: "docker.io/deluan/navidrome:0.60"
+                    mb: 150
+                    cpu: 0.4
+                    host: 4533
+                    inside: 4533
+                    open: true
+                },
+                Made { name: "music-scan", image: "localhost/scan:1", mb: 96, cpu: 0.1 },
+            ] },
+        ]
+    }
+}
+
+pub fn listing(key: str, all_up: bool, now: i64) -> berth.feed.News {
+    let all: Vec<berth.podman.Container> = []
+    for g in groups(key) {
+        let (up, own) = (g.up || all_up, !g.folder.is_empty())
+        for b in g.boxes {
+            all.push(berth.podman.Container {
+                id: "${g.project}/${b.name}"
+                name: if own { "${g.project}-${b.name}-1" } else { b.name.clone() }
+                image: b.image.clone()
+                state: if up { .Running } else { .Stopped }
+                health: if up && b.name == "postgres" { .Good } else { .Unknown }
+                started: now - 8040
+                ended: if up { 0 } else { now - 2 * 86400 }
+                ports: if b.host > 0 {
+                    [berth.podman.Port { host: b.host, inside: b.inside, open: b.open }]
+                } else {
+                    []
+                }
+                networks: [if g.project == "printer" { "printer-net" } else { g.project.clone() }]
+                project: if own { g.project.clone() } else { "" }
+                folder: g.folder.clone()
+                service: if own { b.name.clone() } else { "" }
+            })
+        }
+    }
+    .Listing {
+        all: move all, empty: if key.is_empty() { ["greenhouse", "tide-table"] } else { [] }
+    }
+}
+
+/// A walk that is the same each time.
+priv fn wave(seed: u64, t: u64) -> f64 {
+    let x = std.f64.sin(
+        t.to_f64() * 0.37 + seed.to_f64() * 1.7
+    ) * 0.35 + std.f64.sin(t.to_f64() * 0.11 + seed.to_f64()) * 0.3
+    1.0 + x + (if (t * 7 + seed * 13) % 23 == 0 { 0.9 } else { 0.0 })
+}
+
+/// The figures after so many looks, two seconds apart.
+pub fn figures(key: str, all_up: bool, look: u64) -> berth.feed.News {
+    let all: Vec<berth.podman.Sample> = []
+    for g in groups(key) {
+        if !g.up && !all_up { continue }
+        for b in g.boxes {
+            let spent: f64 = 0.0
+            for t in 0..look + 1 {
+                spent += b.cpu.to_f64() * wave(all.len(), t) / 100.0 * 2000000000.0
+            }
+            all.push(berth.podman.Sample {
+                id: "${g.project}/${b.name}"
+                memory: b.mb * 1048576
+                cpu: spent.to_u64()
+                at: (look + 1) * 2_000_000_000
+            })
+        }
+    }
+    .Figures { all: move all }
+}
+
+const SAID: [str; 10] = [
+    "2GET /orders/today 200 in 12 ms", "3checkpoint complete: wrote 41 buffers (0.3%)",
+    "2order 1184 sent to the second oven",
+    "1connection accepted from 10.89.0.6, 14 now open", "0LOGIN realm=bakery client=web",
+    "2warning: loaves by oven took 840 ms",
+    "2GET /recipes?oven=2 200 in 861 ms", "4GET /setup/printers 200",
+    "2order 1184 finished in 17 s", "3automatic vacuum of table \"orders\"",
+]
+
+/// Which of the bakery's containers wrote the `nth` line, and what. The order of the containers is
+/// that of their memory, as berth puts them.
+priv fn said(nth: u64, at: i64) -> (u64, berth.podman.Said) {
+    let l = SAID[nth % 10]
+    ((l.byte(0) - '0').to_u64(), berth.podman.Said { at, text: l[1..].clone() })
+}
+
+/// The first look at both computers, so many looks at the figures, and the logs.
+pub fn start(mut s: berth.app.App, looks: u64) {
+    for i in 0..s.sites.len() {
+        let key = s.sites[i].key.clone()
+        s.sites[i].feed.home = "/home/you"
+        s.sites[i].feed.link = .Up
+        let _ = s.hear(i, .Found)
+        let gb: u64 = 1073741824
+        let _ = s.hear(i, .Room {
+            room: if key.is_empty() {
+                berth.podman.Room { memory: 31 * gb, free: 12 * gb }
+            } else {
+                berth.podman.Room { memory: 23 * gb, free: 17 * gb }
+            }
+        })
+        let _ = s.hear(i, listing(key, false, s.now))
+        for t in 0..looks { let _ = s.hear(i, figures(key, false, t)) }
+    }
+    s.looks = looks
+    s.choose_project("bakery")
+}
+
+pub fn prefs() -> berth.prefs.Prefs {
+    berth.prefs.Prefs { computers: [berth.prefs.Computer { ssh: OTHER }] }
+}
+
+/// What the containers of the project on screen wrote in the last minute.
+pub fn logs(mut s: berth.app.App) {
+    s.anew = false
+    if s.sites[s.at].project == "bakery" {
+        for i in 0..30u64 {
+            let (who, l) = said(i, (s.now - 60) * 1000 + i.to_i64() * 1900)
+            s.line(who, l)
+        }
+    }
+    s.sift()
+}
+
+/// It goes on by itself, and after a few seconds the project that was stopped starts.
+pub fn goes_on(mut s: berth.app.App) {
+    let look = s.looks
+    s.looks += 1
+    let _ = if look == 47 { s.hear(0, listing("", true, s.now)) } else { false }
+    for i in 0..s.sites.len() {
+        let _ = s.hear(i, figures(s.sites[i].key, look > 47 && i == 0, look))
+    }
+    if s.at == 0 && s.sites[0].project == "bakery" {
+        let (who, l) = said(look, s.now * 1000)
+        let _ = s.hear(0, .Said { who, all: [move l] })
+    }
+}

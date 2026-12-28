@@ -1,0 +1,95 @@
+namespace berth.podman_tests
+
+test "a container is read with its project and ports" {
+    let json = r#"[
+      {"Id":"a1","Names":["printer-dev"],"Image":"localhost/printer:latest","State":"running","Status":"healthy",
+       "StartedAt":1796756285,"ExitedAt":-62135596800,"IsInfra":false,"Networks":["printer-net"],"PodName":"pod_printer",
+       "Ports":[{"host_ip":"127.0.0.1","container_port":80,"host_port":8000,"range":2,"protocol":"tcp"},
+                {"host_ip":"","container_port":27017,"host_port":27017,"range":1,"protocol":"tcp"}],
+       "Labels":{"com.docker.compose.project":"printer","com.docker.compose.service":"web","com.docker.compose.project.working_dir":"/src/printer"}},
+      {"Id":"b2","Names":["lone"],"State":"exited","Status":"","ExitCode":137,"Ports":null,"Labels":null,"Networks":null},
+      {"Id":"c3","Names":["infra"],"State":"running","IsInfra":true}]"#
+    let all = berth.podman.containers(std.bytes.of_str(json))?
+    assert all.len() == 2
+    assert all[0].state == .Running && all[0].health == .Good
+    assert all[0].project == "printer" && all[0].service == "web" && all[0].folder == "/src/printer"
+    let p = all[0].ports.clone()
+    assert p.len() == 3
+    assert p[0].host == 8000 && p[0].inside == 80 && !p[0].open
+    assert p[1].host == 8001 && p[1].inside == 81 && !p[1].open
+    assert p[2].host == 27017 && p[2].open
+    assert all[1].state == .Stopped && all[1].exit == 137
+    assert berth.podman.containers(std.bytes.of_str("null"))?.is_empty()
+}
+
+test "a pod with only its helper is empty" {
+    let json = r#"[{"Name":"pod_quarry","InfraId":"","Containers":[]},{"Name":"pod_printer","InfraId":"i","Containers":[{"Id":"i"},{"Id":"a"}]},{"Name":"mine","InfraId":"i","Containers":[{"Id":"i"}]}]"#
+    assert berth.podman.empty_pods(std.bytes.of_str(json))? == ["mine", "quarry"]
+}
+
+priv fn framed(which: u8, text: str, mut into: Vec<u8>) {
+    into.push(which)
+    for _ in 0..3u64 { into.push(0u8) }
+    let n = text.len()
+    for shift in [24u64, 16, 8, 0] { into.push(((n >> shift) & 255).to_u8()) }
+    for b in std.bytes.of_str(text) { into.push(b) }
+}
+
+/// In crumbs of 7, as a slow line brings them.
+priv fn lines(of: Vec<u8>) -> Vec<berth.podman.Said> {
+    let c = berth.podman.Cutter.new()
+    let out: Vec<berth.podman.Said> = []
+    let at: u64 = 0
+    while at < of.len() {
+        let end = std.num.min(at + 7, of.len())
+        c.take(of.view_of()[at..end], end == of.len(), mut out)
+        at = end
+    }
+    out
+}
+
+test "a log is cut into plain lines" {
+    let b: Vec<u8> = []
+    framed(1, "2026-12-24T18:55:24-08:00 \u{1b}[32mINFO\u{1b}[0m ready\n", mut b)
+    framed(2, "2026-12-25T02:55:25.5Z a\tb", mut b)
+    framed(1, "2026-12-25T02:55:26Z \n", mut b)
+    let got = lines(b)
+    assert got.len() == 3
+    assert got[0].at == 1798167324000 && got[0].text == "INFO ready"
+    assert got[1].at == 1798167325500 && got[1].text == "a    b"
+    assert got[2].at == 1798167326000 && got[2].text == ""
+}
+
+test "a container's terminal is read without frames" {
+    let got = lines(std.bytes.of_str("2026-12-25T02:55:25Z one\r\n2026-12-25T02:55:26Z two"))
+    assert got.len() == 2 && got[0].text == "one" && got[1].text == "two"
+    assert lines([]).is_empty()
+}
+
+test "a broken letter or an endless line does no harm" {
+    let b = std.bytes.of_str("2026-12-25T02:55:25Z ")
+    b.push(0xffu8)
+    b.push(0xfeu8)
+    for _ in 0..5000u64 { for x in std.bytes.of_str("ē") { b.push(x) } }
+    let got = lines(b)
+    let n: u64 = 0
+    for _ in got[0].text.chars() { n += 1 }
+    assert n == 2001
+}
+
+test "figures, events and memory are read" {
+    let s = berth.podman.samples(std.bytes.of_str(
+        r#"{"Error":null,"Stats":[{"ContainerID":"a","CPU":0.5,"CPUNano":5,"SystemNano":9,"MemUsage":32}]}"#
+    ))?
+    assert s.len() == 1 && s[0].id == "a" && s[0].memory == 32 && s[0].cpu == 5 && s[0].at == 9
+    assert berth.podman.samples(std.bytes.of_str(r#"{"Error":null,"Stats":null}"#))?.is_empty()
+    assert berth.podman.tells(
+        std.bytes.of_str(r#"{"status":"start","Type":"container","Action":"start"}"#)
+    )
+    assert berth.podman.tells(std.bytes.of_str(r#"{"status":"health_status"}"#))
+    assert !berth.podman.tells(std.bytes.of_str(r#"{"Action":"exec_died"}"#))
+    assert !berth.podman.tells(std.bytes.of_str("not json"))
+    assert berth.podman.room(
+        "MemTotal: 100 kB\nMemFree: 5 kB\nMemAvailable:   60 kB\n"
+    ) == .Some(berth.podman.Room { memory: 102400, free: 61440 })
+}

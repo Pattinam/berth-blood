@@ -1,0 +1,41 @@
+namespace berth.projects_tests
+
+priv fn boxed(name: str, project: str, net: str, up: bool) -> berth.podman.Container {
+    berth.podman.Container {
+        id: "id-$name"
+        name: name.clone()
+        state: if up { .Running } else { .Stopped }
+        networks: if net.is_empty() { [] } else { [net.clone()] }
+        project: project.clone()
+        folder: if project.is_empty() { "" } else { "/home/me/src/$project" }
+    }
+}
+
+test "containers are grouped by label, then by network" {
+    let got = berth.projects.group([
+        boxed("printer-web", "printer", "printer-net", false),
+        boxed("orchard-nginx", "", "orchard-net", false),
+        boxed("orchard-edge", "", "orchard-net", true),
+        boxed("orchard-kitchen", "", "orchard-net", false),
+        boxed("lone", "", "podman", false),
+        boxed("printer-db", "printer", "printer-net", false),
+    ], "/home/me")
+    assert [p.name.clone() for p in got] == ["orchard", "lone", "printer"]
+    assert got[0].about == "3 containers on orchard-net" && got[0].up() == 1
+    assert got[0].shorts == ["edge", "kitchen", "nginx"]
+    assert got[1].about == "on its own"
+    assert got[2].about == "~/src/printer" && got[2].shorts == ["db", "web"]
+}
+
+test "two projects never have one name" {
+    let got = berth.projects.group(
+        [boxed("a", "bakery", "", false), boxed("bakery", "", "", false)], "",
+    )
+    assert [p.name.clone() for p in got] == ["bakery", "bakery 2"]
+}
+
+test "a name that others only begin with is kept" {
+    assert berth.projects.shared_start(["library-web", "library_db"]) == "library"
+    assert berth.projects.shared_start(["web", "website"]) == ""
+    assert berth.projects.group([], "").is_empty()
+}

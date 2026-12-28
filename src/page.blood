@@ -1,0 +1,436 @@
+/// The chosen project: its containers, and what they write.
+namespace berth.page
+
+priv const ADDRESS: f32 = 186.0
+
+pub fn project(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    let site = s.at
+    let st = v.style(ui.Style { bg: .Some(p.panel), radius: 12.0, clip_children: true })
+    let .Some(at) = s.sites[site].at() else {
+        let (title, more) = match s.sites[site].feed.link {
+            .Up => ("No containers", "What you start with Podman shows up here by itself.")
+            .Lost { why } => (
+                "${s.sites[site].name()} is not connected", "$why. berth keeps trying.",
+            )
+            _ => ("Connecting to ${s.sites[site].name()}", "")
+        }
+        v.col("project", ui.Box {
+            h: .Fill, style: st, align: .Center, justify: .Center, gap: p.u(6.0)
+        }) { mut v =>
+            berth.view.say(mut v, "title", title, p, 17.0, berth.theme.SEMIBOLD, p.ink)
+            berth.view.say(mut v, "more", more, p, 13.5, berth.theme.REGULAR, p.soft)
+        }
+        return
+    }
+    let q = s.sites[site].projects[at]
+    let n = q.boxes.len()
+    let up = q.up()
+    let since: i64 = 0
+    let ended: i64 = 0
+    for c in q.boxes {
+        if c.up() { since = std.num.max(since, c.started) }
+        ended = std.num.max(ended, c.ended)
+    }
+    let about = if up > 0 && up == n {
+        "${q.about}, running for ${berth.words.long(s.now - since)}"
+    } else if up > 0 {
+        "${q.about}, $up of $n running"
+    } else if ended > 0 {
+        "${q.about}, stopped ${berth.words.long(s.now - ended)} ago"
+    } else {
+        "${q.about}, never started"
+    }
+    // The project's own page, if one of its containers has one.
+    let address = ""
+    for i in 0..n {
+        let a = s.sites[site].link_of(q.boxes[i])
+        if !a.is_empty() && (address.is_empty() || q.shorts[i] == q.name) { address = move a }
+    }
+    let wide = v.vp().w / p.k - 40.0 - berth.app.SIDE - 12.0
+    let (graph, state) = (wide > 780.0, wide > 660.0)
+
+    v.col("project", ui.Box { h: .Fill, style: st }) { mut v =>
+        v.row("head", ui.Box {
+            h: berth.view.fixed(p.u(78.0))
+            align: .Center
+            gap: p.u(8.0)
+            pad: ui.Insets { left: p.u(22.0), right: p.u(22.0), top: p.u(4.0), bottom: 0.0 }
+        }) { mut v =>
+            v.col("names", ui.Box { w: .Fill }) { mut v =>
+                berth.view.cut(mut v, "name", q.name, .Fill, p, 26.0, berth.theme.BOLD, p.ink)
+                berth.view.cut(mut v, "about", about, .Fill, p, 13.5, berth.theme.REGULAR, p.soft)
+            }
+            if !address.is_empty() {
+                let look = v.style(ui.Style {
+                    bg: .Some(p.raise)
+                    hover_bg: .Some(p.sel)
+                    border_w: 1.0
+                    border: .Some(p.line)
+                    radius: 8.0
+                    pad: ui.Insets.xy(p.u(13.0), 0.0)
+                })
+                v.row("open", ui.Box {
+                    w: .Hug
+                    h: berth.view.fixed(p.u(34.0))
+                    align: .Center
+                    gap: p.u(8.0)
+                    style: look
+                }) { mut v =>
+                    v.on_click(berth.app.Msg.Open { address: address.clone() })
+                    berth.view.icon(mut v, "sign", "external-link", 17.0, p.soft, p)
+                    berth.view.say(mut v, "address", address, p, 13.5, berth.theme.MEDIUM, p.ink)
+                }
+            }
+        }
+        v.row("columns", ui.Box {
+            h: berth.view.fixed(p.u(28.0)), align: .Center, pad: ui.Insets.xy(p.u(22.0), 0.0)
+        }) { mut v =>
+            v.spacer("sign", berth.view.fixed(p.u(26.0)), berth.view.fixed(0.0))
+            head(mut v, "Container", .Fill, p)
+            head(mut v, "Processor", berth.view.fixed(p.u(if graph { 170.0 } else { 70.0 })), p)
+            head(mut v, "Memory", berth.view.fixed(p.u(90.0)), p)
+            if state {
+                head(
+                    mut v, if up > 0 { "Up for" } else { "State" }, berth.view.fixed(p.u(146.0)), p,
+                )
+            }
+            head(mut v, "Address", berth.view.fixed(p.u(ADDRESS)), p)
+        }
+        let high = s.row_high()
+        let seen = berth.app.rows_at([high for _ in q.boxes], s.boxes_top, s.table())
+        berth.view.rows(mut v, "boxes", .Boxes, berth.view.fixed(s.table()), seen) { mut v, i =>
+            row(s, mut v, at, i, graph, state)
+        }
+        logs(s, mut v, at)
+    }
+}
+
+priv fn head(mut v: ui.View<berth.app.Msg>, text: str, w: ui.Sizing, p: berth.theme.Palette) {
+    berth.view.cut(mut v, text, text, w, p, 12.5, berth.theme.REGULAR, p.faint)
+}
+
+priv fn row(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, at: u64, i: u64, graph: bool, state: bool,
+) {
+    let p = s.pal
+    let site = s.at
+    let c = s.sites[site].projects[at].boxes[i]
+    let name = s.sites[site].projects[at].shorts[i].clone()
+    let number = s.colour(s.sites[site].projects[at].name)
+    let on = s.sites[site].row == c.id
+    let (words, look) = berth.words.state(c, s.now)
+    let ground: Option<ui.Color> = if on {
+        .Some(if s.pane is .Boxes { p.sel } else { p.hover() })
+    } else {
+        .None
+    }
+    let compact = s.compact()
+    let id = c.id.clone()
+    v.row_ix(i, ui.Box {
+        h: berth.view.fixed(s.row_high())
+        align: .Center
+        style: v.style(ui.Style {
+            bg: ground
+            hover_bg: if on { ground } else { .Some(p.hover()) }
+            pad: ui.Insets.xy(p.u(22.0), 0.0)
+        })
+    }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 4000.0, 1.0), fill: p.hair })
+        v.describe_click_label("$name, $words")
+        v.row("sign", ui.Box { w: berth.view.fixed(p.u(26.0)) }) { mut v =>
+            berth.view.glyph(mut v, "box", c.state, p.project(number), p)
+        }
+        let ink = if c.state is .Stopped { p.soft } else { p.ink }
+        let image = berth.words.image(c.image)
+        if compact {
+            v.row("names", ui.Box {
+                w: .Fill
+                align: .Center
+                gap: p.u(9.0)
+                pad: ui.Insets { left: 0.0, top: 0.0, right: p.u(14.0), bottom: 0.0 }
+            }) { mut v =>
+                berth.view.say(mut v, "name", name, p, 14.0, berth.theme.SEMIBOLD, ink)
+                berth.view.cut(mut v, "image", image, .Fill, p, 12.5, berth.theme.REGULAR, p.faint)
+            }
+        } else {
+            v.col("names", ui.Box {
+                w: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: p.u(14.0), bottom: 0.0 }
+            }) { mut v =>
+                berth.view.cut(mut v, "name", name, .Fill, p, 14.0, berth.theme.SEMIBOLD, ink)
+                berth.view.cut(mut v, "image", image, .Fill, p, 12.5, berth.theme.REGULAR, p.faint)
+            }
+        }
+        let mine = s.sites[site].use_at(c.id) ?? 0
+        let known = c.up() && mine < s.sites[site].uses.len()
+        v.row("processor", ui.Box {
+            w: berth.view.fixed(p.u(if graph { 170.0 } else { 70.0 })), align: .Center
+        }) { mut v =>
+            let cpu = if known { s.sites[site].uses[mine].cpu } else { -1.0 }
+            berth.view.cut(
+                mut v, "now", if cpu >= 0.0 { "${berth.words.tenth(cpu.to_f64())}%" } else { "" },
+                berth.view.fixed(p.u(58.0)), p, 13.5, berth.theme.MEDIUM, p.ink,
+            )
+            if graph && known { trace(mut v, s.sites[site].uses[mine].trace, p.trace(number), p) }
+        }
+        let memory = if known && s.sites[site].uses[mine].memory > 0 {
+            berth.words.memory(s.sites[site].uses[mine].memory)
+        } else {
+            ""
+        }
+        berth.view.cut(
+            mut v,
+            "memory",
+            memory,
+            berth.view.fixed(p.u(90.0)),
+            p,
+            13.5,
+            berth.theme.MEDIUM,
+            p.ink,
+        )
+        if state {
+            berth.view.cut(
+                mut v, "state", words, berth.view.fixed(p.u(146.0)), p, 13.5, berth.theme.REGULAR,
+                if look { p.warn } else { p.soft },
+            )
+        }
+        address(s, mut v, c)
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, clicks } if button is .Left => .Send(berth.app.Msg.Box {
+                id: id.clone(), twice: clicks == 2
+            })
+            _ => .Pass
+        }
+    }
+}
+
+/// The processor over the last minute or so, against its own peak or a tenth of a processor,
+/// whichever is more: what does nothing lies flat.
+priv fn trace(
+    mut v: ui.View<berth.app.Msg>, of: Vec<f32>, colour: ui.Color, p: berth.theme.Palette,
+) {
+    let (w, h) = (p.u(92.0), p.u(22.0))
+    v.canvas("trace", ui.Size { w, h }) { mut c, _t =>
+        if of.len() < 2 { return }
+        let peak: f32 = 10.0
+        for x in of { peak = std.num.max(peak, x) }
+        peak = peak * 1.08
+        let n = of.len()
+        let under = colour.with_alpha(0.16)
+        let st = ui.canvas.StrokeStyle { width: 1.5, ink: colour, caps: ui.CAP_ROUND }
+        let step = w / (berth.app.TRACE - 1).to_f32()
+        for i in 1..n {
+            let x = w - (n - 1 - i).to_f32() * step
+            let (a, b) = (
+                h - 1.0 - of[i - 1] / peak * (h - 2.0), h - 1.0 - of[i] / peak * (h - 2.0),
+            )
+            let (p0, p1) = (ui.canvas.Pt.new(x - step, a), ui.canvas.Pt.new(x, b))
+            c.tri_solid(p0, p1, ui.canvas.Pt.new(x, h), under, 0u32)
+            c.tri_solid(p0, ui.canvas.Pt.new(x, h), ui.canvas.Pt.new(x - step, h), under, 0u32)
+            c.line(p0, p1, st)
+        }
+    }
+    v.decorative()
+}
+
+priv fn address(s: berth.app.App, mut v: ui.View<berth.app.Msg>, c: berth.podman.Container) {
+    let p = s.pal
+    v.row("address", ui.Box { w: berth.view.fixed(p.u(ADDRESS)), align: .Center }) { mut v =>
+        if c.ports.is_empty() { return }
+        let first = c.ports[0]
+        let here = s.sites[s.at].here()
+        let host = s.sites[s.at].key.clone()
+        let up = c.state is .Running
+        let link = s.sites[s.at].link_of(c)
+        // A port of this laptop that the whole network can reach is worth knowing; on a computer
+        // that is there to serve others it is the point.
+        let watch = here && first.open && up
+        let text = if watch {
+            "${first.host}, open to network"
+        } else if !link.is_empty() {
+            link.clone()
+        } else if !here && !first.open {
+            "${first.host}, only there"
+        } else {
+            berth.words.address(first, host)
+        }
+        let sign = if watch { "globe" } else if !link.is_empty() { "external-link" } else { "copy" }
+        let ink = if watch { p.warn } else if up { p.ink } else { p.faint }
+        let msg = if link.is_empty() {
+            berth.app.Msg.Copy { text: berth.words.address(first, host) }
+        } else {
+            berth.app.Msg.Open { address: link.clone() }
+        }
+        v.row("press", ui.Box {
+            w: .Fill
+            h: berth.view.fixed(p.u(26.0))
+            align: .Center
+            gap: p.u(6.0)
+            style: v.style(ui.Style {
+                hover_bg: if up { .Some(p.sel) } else { .None }
+                radius: 6.0
+                pad: ui.Insets.xy(p.u(6.0), 0.0)
+            })
+        }) { mut v =>
+            v.on_click(move msg)
+            v.describe_click_label(text)
+            if up {
+                berth.view.icon(mut v, "sign", sign, 15.0, if watch { p.warn } else { p.faint }, p)
+            }
+            berth.view.cut(
+                mut v, "text", text, .Fill, p, 13.5,
+                if watch { berth.theme.MEDIUM } else { berth.theme.REGULAR }, ink,
+            )
+            if c.ports.len() > 1 {
+                berth.view.say(
+                    mut v, "more", "+${c.ports.len() - 1}", p, 13.5, berth.theme.REGULAR, p.faint,
+                )
+            }
+        }
+    }
+}
+
+priv fn chip(
+    mut v: ui.View<berth.app.Msg>, i: u64, text: str, on: bool, who: i64, p: berth.theme.Palette,
+) {
+    v.row_ix(i, ui.Box {
+        w: .Hug
+        h: berth.view.fixed(p.u(24.0))
+        align: .Center
+        style: v.style(ui.Style {
+            bg: if on { .Some(p.sel) } else { .None }
+            hover_bg: .Some(if on { p.sel } else { p.hover() })
+            radius: 6.0
+            pad: ui.Insets.xy(p.u(9.0), 0.0)
+        })
+    }) { mut v =>
+        v.on_click(berth.app.Msg.Only { who })
+        berth.view.say(
+            mut v, "text", text, p, 12.5, berth.theme.MEDIUM, if on { p.ink } else { p.soft },
+        )
+    }
+}
+
+priv fn mono(p: berth.theme.Palette, ink: ui.Color) -> ui.Style {
+    ui.Style { font: berth.view.font(p, 12.0, berth.theme.MONO), color: .Some(ink) }
+}
+
+priv fn logs(s: berth.app.App, mut v: ui.View<berth.app.Msg>, at: u64) {
+    let p = s.pal
+    let names = s.sites[s.at].projects[at].shorts.clone()
+    v.rect("rule", ui.Box {
+        style: v.style(ui.Style { bg: .Some(p.line) }), h: berth.view.fixed(1.0)
+    })
+    v.row("logs-head", ui.Box {
+        h: berth.view.fixed(p.u(44.0))
+        align: .Center
+        gap: p.u(12.0)
+        pad: ui.Insets.xy(p.u(22.0), 0.0)
+    }) { mut v =>
+        berth.view.say(mut v, "logs", "Logs", p, 14.0, berth.theme.SEMIBOLD, p.ink)
+        v.row("chips", ui.Box {
+            w: .Fill
+            h: berth.view.fixed(p.u(24.0))
+            gap: p.u(4.0)
+            align: .Center
+            style: v.style(ui.Style { clip_children: true })
+        }) { mut v =>
+            chip(mut v, 0, "All", s.only < 0, -1, p)
+            for i in 0..names.len() {
+                chip(mut v, i + 1, names[i], s.only == i.to_i64(), i.to_i64(), p)
+            }
+        }
+        v.row("search", ui.Box {
+            w: berth.view.fixed(p.u(190.0))
+            h: berth.view.fixed(p.u(30.0))
+            align: .Center
+            style: v.style(ui.Style {
+                bg: .Some(p.hover())
+                radius: 7.0
+                pad: ui.Insets { left: p.u(8.0), right: p.u(4.0), top: 0.0, bottom: 0.0 }
+            })
+        }) { mut v =>
+            berth.view.icon(mut v, "sign", "search", 16.0, p.faint, p)
+            berth.view.field(mut v, "log-box", "Search logs", s.query, 13.5, p) { move change =>
+                berth.app.Msg.Query { change }
+            }
+            v.on_key(.Escape, ui.Mods {}, berth.app.Msg.Leave { clear: true })
+            v.on_key(.Enter, ui.Mods {}, berth.app.Msg.Leave { clear: false })
+        }
+    }
+    let line = s.line_high()
+    let first = (s.log_top / line).to_u64()
+    let count = s.shown.len()
+    let end = std.num.min(first + (s.log_high() / line).to_u64() + 2, count)
+    let seen = ui.ListAt {
+        first: std.num.min(first, end)
+        end
+        anchor: std.num.min(first, end)
+        top: first.to_f32() * line - s.log_top
+        sticky: .None
+        count
+    }
+    let longest: u64 = 0
+    for x in names { longest = std.num.max(longest, berth.words.letters(x)) }
+    let who = p.u(std.num.min(longest, 18).to_f32() * 7.3 + 18.0)
+    let (faint, soft, ink, warn) = (
+        v.style(mono(p, p.faint)),
+        v.style(mono(p, p.soft)),
+        v.style(mono(p, p.ink)),
+        v.style(mono(p, p.warn)),
+    )
+    if count == 0 && s.sites[s.at].feed.link is .Up {
+        v.row("none", ui.Box { h: .Fill, pad: ui.Insets.xy(p.u(22.0), p.u(2.0)) }) { mut v =>
+            berth.view.say(
+                mut v,
+                "text",
+                if s.lines.is_empty() { "Nothing written yet" } else { "No line has that" },
+                p,
+                13.5,
+                berth.theme.REGULAR,
+                p.faint,
+            )
+        }
+    } else {
+        berth.view.rows(mut v, "lines", .Logs, .Fill, seen) { mut v, i =>
+            let l = s.lines[s.shown[i]]
+            v.row_ix(i, ui.Box {
+                h: berth.view.fixed(line)
+                align: .Center
+                pad: ui.Insets { left: p.u(22.0), right: 0.0, top: 0.0, bottom: 0.0 }
+            }) { mut v =>
+                let h = berth.view.fixed(p.u(17.0))
+                v.text_box("when", l.when, berth.view.fixed(p.u(100.0)), h, faint)
+                v.text_box(
+                    "who", if l.who < names.len() { names[l.who].clone() } else { "" },
+                    berth.view.fixed(who), h, soft,
+                )
+                v.text_box(
+                    "text", from(l.text, s.aside), .Fill, h, if l.trouble { warn } else { ink },
+                )
+            }
+        }
+    }
+    v.spacer("foot", berth.view.fixed(0.0), berth.view.fixed(p.u(10.0)))
+}
+
+/// The text without its first letters, for reading long lines sideways; no more of it than any
+/// window is wide.
+priv fn from(text: str, letters: u64) -> str {
+    let n: u64 = 0
+    let start = text.len()
+    let end = text.len()
+    for i in 0..text.len() {
+        // The later bytes of a letter are 10xxxxxx.
+        if text.byte(i) & 0xC0u8 == 0x80u8 { continue }
+        if n == letters { start = i }
+        if n == letters + 600 {
+            end = i
+            break
+        }
+        n += 1
+    }
+    text[start..end].clone()
+}

@@ -1,0 +1,18 @@
+namespace berth.ssh_tests
+
+test "ssh's words are put plainly" {
+    assert berth.ssh.unreachable(
+        "attic", "you@x: Permission denied (publickey).",
+    ) == "attic did not accept the SSH key"
+    assert berth.ssh.unreachable(
+        "attic", "ssh: connect to host x port 22: No route to host",
+    ).contains("off or asleep")
+    assert berth.ssh.unreachable(
+        "attic", "ssh: Could not resolve hostname attic: Name",
+    ).contains("knows no computer")
+}
+
+test "the other computer is read" {
+    assert berth.ssh.there("1001\n/home/a\n") == .Some((1001, "/home/a"))
+    assert berth.ssh.there("fish: unknown command\n") is .None
+}

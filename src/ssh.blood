@@ -1,0 +1,223 @@
+/// SSH, which brings another computer's Podman socket here. No port is opened on either side.
+///
+/// Child processes have to be ended by whoever began them, and Blood holds us to it: they live
+/// here, beside the app's state and not in it. `Kids.tend` does what the feeds ask, and never
+/// waits.
+namespace berth.ssh
+
+@derive(Copy, Eq)
+priv enum Stage {
+    /// Asked who we are there.
+    Asking
+    /// The socket is on its way.
+    Opening
+    Open
+}
+
+priv struct Kid {
+    key: str
+    stage: Stage
+    child: std.sys.IoChild
+    said: std.bytes.Bytes
+    socket: str
+    home: str
+    until: u64
+}
+
+pub struct Kids {
+    all: Vec<Kid>
+    nth: u64
+}
+
+pub fn Kids.new() -> Kids { Kids { all: Vec.new_linear<Kid>(), nth: 0 } }
+
+/// SSH's own words, put as a person would.
+pub fn unreachable(host: str, said: str) -> str {
+    let low = berth.words.small(said)
+    if low.contains("permission denied") {
+        "$host did not accept the SSH key"
+    } else if low.contains("host key verification") {
+        "$host is not yet known to SSH. Connect to it once with: ssh $host"
+    } else if low.contains("resolve hostname") {
+        "SSH knows no computer called $host"
+    } else {
+        "$host cannot be reached. It may be off or asleep"
+    }
+}
+
+/// What the other computer answered to `id -u; echo "$HOME"`.
+pub fn there(said: str) -> Option<(u64, str)> {
+    let l = said.lines()
+    if l.len() < 2 { return .None }
+    let uid: u64 = try { std.num.parse_u64(l[0].trim())? } catch { _ => return .None }
+    .Some((uid, l[1].trim().clone()))
+}
+
+priv fn start(
+    host: str, more: Vec<str>, what: str,
+) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let c = std.sys.command("ssh")
+    for a in [
+        "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10", "-o",
+        "ServerAliveCountMax=2"
+    ] {
+        std.sys.arg(mut c, a)
+    }
+    for a in more { std.sys.arg(mut c, a) }
+    // `--`: a name from the settings is never read as an option.
+    for a in ["--", host.clone(), what.clone()] { std.sys.arg(mut c, a) }
+    let got = try std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true
+    })
+    match move got {
+        .Ok(k) => .Some(move k)
+        .Err(_) => .None
+    }
+}
+
+/// Takes away the sockets of a berth that was killed.
+priv fn sweep(dir: str) needs { std.sys.Fs } {
+    let all = try { std.sys.Fs.list(dir)? } catch { _ => return }
+    for e in all {
+        let parts = e.name.replace(".sock", "").split("-")
+        if parts.len() == 2 && e.name.ends_with(".sock") && (std.num.parse_u64(parts[0]) ?? 0) > 0
+            && !(std.sys.Fs.exists("/proc/${parts[0]}") ?? true) {
+            std.sys.Fs.remove("$dir/${e.name}") ?? ()
+        }
+    }
+}
+
+priv fn open(
+    mut k: Kids, key: str, uid: u64, home: str, now: u64,
+) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let dir = "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"}/berth"
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    if k.nth == 0 { sweep(dir) }
+    let socket = "$dir/${std.os.current_pid()}-${k.nth}.sock"
+    k.nth += 1
+    std.sys.Fs.remove(socket) ?? ()
+    // The same connection tells how much memory is free. When berth is gone, however it went, `cat`
+    // comes to its end, and with it the loop and the connection.
+    let what = "sh -c 'while grep -E \"^Mem(Total|Available):\" /proc/meminfo && echo; do sleep 5; done & cat > /dev/null; kill $$!'"
+    let got = start(
+        key,
+        ["-o", "ExitOnForwardFailure=yes", "-L", "$socket:/run/user/$uid/podman/podman.sock"],
+        what,
+    )
+    match move got {
+        .None => false
+        .Some(child) => {
+            k.all.push_linear(Kid {
+                key: key.clone()
+                stage: .Opening
+                child: move child
+                said: std.bytes.Bytes.new()
+                socket: move socket
+                home: home.clone()
+                until: now + 12_000_000_000
+            })
+            true
+        }
+    }
+}
+
+priv fn end(mut k: Kids, i: u64) needs { std.sys.Process, std.sys.Fs } {
+    let got = try k.all.remove(i)
+    match move got {
+        .Ok(kid) => {
+            let Kid { child, socket, .. } = move kid
+            std.sys.IoChild.abort(move child)
+            if !socket.is_empty() { std.sys.Fs.remove(socket) ?? () }
+        }
+        .Err(_) => {}
+    }
+}
+
+pub fn Kids.close(move k: Kids) needs { std.sys.Process, std.sys.Fs } {
+    while k.all.len() > 0 { end(mut k, 0) }
+    let Kids { all, .. } = move k
+    all.drain_with { move kid =>
+        let Kid { child, .. } = move kid
+        std.sys.IoChild.abort(move child)
+    }
+}
+
+/// Does what the feed of a computer asks, and tells it what came of it: true if anything did.
+pub fn Kids.tend(
+    mut k: Kids, mut f: berth.feed.Feed, now: u64, mut news: Vec<berth.feed.News>,
+) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if f.key.is_empty() { return false }
+    let at: Option<u64> = .None
+    for i in 0..k.all.len() { if k.all[i].key == f.key { at = .Some(i) } }
+    let .Some(i) = at else {
+        if !(f.call is .Wanted) { return false }
+        match move start(f.key, [], "id -u; echo \"$$HOME\"") {
+            .Some(child) => k.all.push_linear(Kid {
+                key: f.key.clone()
+                stage: .Asking
+                child: move child
+                said: std.bytes.Bytes.new()
+                socket: ""
+                home: ""
+                until: now + 12_000_000_000
+            })
+            .None => f.refused = "ssh could not be started"
+        }
+        return true
+    }
+    if f.call is .Nothing {
+        end(mut k, i)
+        return true
+    }
+    let more: i64 = try {
+        std.sys.IoChild.read_stdout_within(mut k.all[i].child, mut k.all[i].said, 0)?.to_i64()
+    } catch { e =>
+        if e.kind is .TimedOut { -1 } else { 0 }
+    }
+    let words = k.all[i].said.to_str() ?? ""
+    let late = now > k.all[i].until
+    match k.all[i].stage {
+        .Asking => {
+            if more > 0 || more < 0 && !late { return false }
+            let got = there(words)
+            end(mut k, i)
+            if got is .Some(t) {
+                if !open(mut k, f.key, t.0, t.1, now) { f.refused = "ssh could not be started" }
+            } else {
+                f.refused = unreachable(f.key, words)
+            }
+            true
+        }
+        .Opening => {
+            if std.sys.Fs.exists(k.all[i].socket) ?? false {
+                k.all[i].stage = .Open
+                f.socket = k.all[i].socket.clone()
+                f.home = k.all[i].home.clone()
+                f.call = .Open
+                return true
+            }
+            if more == 0 || late {
+                end(mut k, i)
+                f.refused = unreachable(f.key, words)
+                return true
+            }
+            false
+        }
+        .Open => {
+            if more == 0 {
+                end(mut k, i)
+                f.refused = "the connection ended"
+                return true
+            }
+            // Whole answers end with an empty line.
+            if more > 0 && words.ends_with("\n\n") {
+                k.all[i].said.clear()
+                if berth.podman.room(words) is .Some(r) {
+                    news.push(.Room { room: r })
+                    return true
+                }
+            }
+            false
+        }
+    }
+}

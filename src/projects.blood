@@ -1,0 +1,200 @@
+/// Which containers belong together, and what to call them.
+namespace berth.projects
+
+pub struct Project {
+    pub name: str
+    /// Where it lives, or what holds it together.
+    pub about: str
+    pub boxes: Vec<berth.podman.Container>
+    /// What its containers are called among their own, in their order.
+    pub shorts: Vec<str> = []
+}
+
+pub fn Project.up(p: Project) -> u64 {
+    let n: u64 = 0
+    for c in p.boxes { if c.up() { n += 1 } }
+    n
+}
+
+/// Something in it runs or is about to.
+pub fn Project.live(p: Project) -> bool {
+    for c in p.boxes { if !(c.state is .Stopped) { return true } }
+    false
+}
+
+priv fn is_gap(b: u8) -> bool { b == '-' || b == '_' }
+
+/// `name` without `start` and the dash after it, if anything is left.
+priv fn after(name: str, start: str) -> Option<str> {
+    if start.is_empty() || !name.starts_with(start) || name.len() < start.len() + 2 { return .None }
+    if !is_gap(name.byte(start.len())) { return .None }
+    .Some(name[start.len() + 1..].clone())
+}
+
+priv fn words(of: str) -> Vec<str> { of.replace("_", "-").split("-") }
+
+/// The words that all the names start with: `orchard` for `orchard-nginx` and `orchard-mongo`.
+pub fn shared_start(names: Vec<str>) -> str {
+    if names.is_empty() { return "" }
+    let same = words(names[0])
+    for i in 1..names.len() {
+        let these = words(names[i])
+        let k: u64 = 0
+        while k < same.len() && k < these.len() && same[k] == these[k] { k += 1 }
+        same.truncate(k)
+    }
+    std.text.join(same, "-")
+}
+
+pub fn Project.name_boxes(mut p: Project) {
+    let names: Vec<str> = []
+    for c in p.boxes {
+        names.push(
+            if !c.service.is_empty() {
+                c.service.clone()
+            } else {
+                after(c.name, p.name) ?? c.name.clone()
+            }
+        )
+    }
+    // `bakery-postgres` beside `bakery-mailpit` is just `postgres`.
+    if names.len() > 1 {
+        let start = shared_start(names)
+        for i in 0..names.len() {
+            if after(names[i], start) is .Some(r) { names[i] = r.clone() }
+        }
+    }
+    p.shorts = move names
+}
+
+/// Networks that everything is on, which say nothing about who belongs together.
+priv fn common(net: str) -> bool {
+    net == "podman" || net == "bridge" || net == "host" || net == "none" || net == "pasta"
+        || net == "slirp4netns" || net == "private"
+}
+
+pub fn count(n: u64) -> str { if n == 1 { "1 container" } else { "$n containers" } }
+
+priv fn tilde(path: str, home: str) -> str {
+    if home.is_empty() || !path.starts_with(home) { return path.clone() }
+    let rest = path[home.len()..].clone()
+    if rest.is_empty() || rest.starts_with("/") { "~$rest" } else { path.clone() }
+}
+
+priv fn root(of: Vec<u64>, from: u64) -> u64 {
+    let i = from
+    while of[i] != i { i = of[i] }
+    i
+}
+
+priv fn tie(mut of: Vec<u64>, mut first: Map<str, u64>, by: str, i: u64) {
+    let j = first.get(by) ?? i
+    first.insert(by.clone(), j)
+    let (a, b) = (root(of, i), root(of, j))
+    if a < b { of[b] = a } else { of[a] = b }
+}
+
+/// By the compose label. Without one, containers that share a pod or a network of their own;
+/// otherwise alone. Running projects come first, each kind by name.
+pub fn group(all: Vec<berth.podman.Container>, home: str) -> Vec<Project> {
+    let out: Vec<Project> = []
+    let loose: Vec<berth.podman.Container> = []
+    for c in all {
+        if c.project.is_empty() {
+            loose.push(c.clone())
+            continue
+        }
+        let found = false
+        for i in 0..out.len() {
+            if out[i].name == c.project {
+                out[i].boxes.push(c.clone())
+                found = true
+                break
+            }
+        }
+        if !found { out.push(Project { name: c.project.clone(), about: "", boxes: [c.clone()] }) }
+    }
+    for i in 0..out.len() {
+        let folder = ""
+        for c in out[i].boxes { if folder.is_empty() { folder = c.folder.clone() } }
+        let n = out[i].boxes.len()
+        out[i].about = if folder.is_empty() { count(n) } else { tilde(folder, home) }
+    }
+
+    // Everything that shares a tie gets the same number.
+    let of = [i for i in 0..loose.len()]
+    let first = Map.new<str, u64>()
+    for i in 0..loose.len() {
+        for n in loose[i].networks { if !common(n) { tie(mut of, mut first, "n$n", i) } }
+        if !loose[i].pod.is_empty() { tie(mut of, mut first, "p${loose[i].pod}", i) }
+    }
+    for r in 0..loose.len() {
+        if root(of, r) != r { continue }
+        let boxes: Vec<berth.podman.Container> = []
+        for i in r..loose.len() { if root(of, i) == r { boxes.push(loose[i].clone()) } }
+        out.push(loose_one(move boxes, out))
+    }
+    for i in 0..out.len() {
+        out[i].boxes.sort_by {
+            (
+                a: berth.podman.Container, b: berth.podman.Container,
+            ) -> std.Ordering => a.name.cmp(b.name)
+        }
+        out[i].name_boxes()
+    }
+    out.sort_by {
+        (a: Project, b: Project) -> std.Ordering => if a.live() != b.live() {
+            if a.live() { .Less } else { .Greater }
+        } else {
+            a.name.cmp(b.name)
+        }
+    }
+    out
+}
+
+/// A project of containers that no label names.
+priv fn loose_one(move boxes: Vec<berth.podman.Container>, others: Vec<Project>) -> Project {
+    let n = boxes.len()
+    // The network that most of them are on.
+    let net = ""
+    let most: u64 = 0
+    for c in boxes {
+        for one in c.networks {
+            if common(one) { continue }
+            let k: u64 = 0
+            for d in boxes { if d.networks.contains(one) { k += 1 } }
+            if k > most {
+                most = k
+                net = one.clone()
+            }
+        }
+    }
+    let start = if n > 1 { shared_start([c.name.clone() for c in boxes]) } else { "" }
+    let name = if !start.is_empty() {
+        start.clone()
+    } else if n > 1 && !net.is_empty() {
+        net.clone()
+    } else {
+        boxes[0].name.clone()
+    }
+    let about = if n == 1 {
+        "on its own"
+    } else if net.is_empty() {
+        count(n)
+    } else {
+        "${count(n)} on $net"
+    }
+    // Two with one name would be one to the eye and to the keys.
+    let free = name.clone()
+    let k: u64 = 2
+    while taken(others, free) {
+        free = "$name $k"
+        k += 1
+    }
+    Project { name: move free, about: move about, boxes: move boxes }
+}
+
+priv fn taken(all: Vec<Project>, name: str) -> bool {
+    for p in all { if p.name == name { return true } }
+    false
+}

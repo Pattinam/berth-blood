@@ -1,0 +1,196 @@
+/// What the user has chosen (`~/.config/berth/settings.toml`) and what berth has seen
+/// (`~/.local/state/berth/seen.json`: colours, last use of memory). Both files are those of the
+/// version in Rust.
+namespace berth.prefs
+
+@derive(Copy, Eq, Show) pub enum Mode { System, Dark, Light }
+@derive(Copy, Eq, Show) pub enum Rows { Auto, Roomy, Compact }
+
+@derive(Eq)
+pub struct Computer {
+    /// The name that `ssh` knows it by.
+    pub ssh: str
+    pub connect: bool = true
+}
+
+@derive(Eq)
+pub struct Prefs {
+    pub mode: Mode = .System
+    pub dark: str = "berth-dark"
+    pub light: str = "berth-light"
+    /// In hundredths.
+    pub text: u64 = 100
+    pub rows: Rows = .Auto
+    pub motion: bool = true
+    /// The figures are read every so many seconds.
+    pub every: u64 = 2
+    /// So many lines of each container's log to begin with.
+    pub lines: u64 = 200
+    /// One box, in MB; 0: as large as it takes for all to fit.
+    pub unit: u64 = 0
+    pub empty: bool = true
+    pub computers: Vec<Computer> = []
+}
+
+pub fn Prefs.new() -> Prefs { Prefs {} }
+
+/// A name for `ssh`, and not an option or a command.
+pub fn valid_host(name: str) -> bool {
+    if name.is_empty() || name.len() > 255 || name.starts_with("-") { return false }
+    for b in std.bytes.of_str(name) {
+        let word = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b >= 0x80
+        if !word && b != '.' && b != '-' && b != '_' && b != '@' && b != ':' && b != '[' && b != ']'
+            && b != '%' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn number(v: toml.Value, key: str, usual: u64, least: u64, most: u64) -> u64 {
+    let n = v.get_int(key) ?? usual.to_i64()
+    std.num.clamp(n, least.to_i64(), most.to_i64()).to_u64()
+}
+
+/// Reads the settings. A file edited by hand may say anything; what is wrong in it, if it cannot
+/// be read, is the second of the two.
+pub fn read(text: str) -> (Prefs, str) {
+    let p = Prefs {}
+    let v = try {
+        toml.parse(text)?
+    } catch { e =>
+        return (move p, "it is not in the form berth writes")
+    }
+    let mode = v.get_str("mode") ?? "system"
+    p.mode = if mode == "dark" { .Dark } else if mode == "light" { .Light } else { .System }
+    p.dark = v.get_str("dark") ?? "berth-dark"
+    p.light = v.get_str("light") ?? "berth-light"
+    p.text = number(v, "text", 100, 80, 150)
+    let rows = v.get_str("rows") ?? "auto"
+    p.rows = if rows == "roomy" { .Roomy } else if rows == "compact" { .Compact } else { .Auto }
+    p.motion = (v.get_str("motion") ?? "full") != "off"
+    p.every = number(v, "every", 2, 1, 60)
+    p.lines = number(v, "lines", 200, 10, 5000)
+    p.unit = number(v, "unit", 0, 0, 65536)
+    p.empty = v.get_bool("empty") ?? true
+    if v.get("computers") is .Some(.Array { items }) {
+        for c in items {
+            let ssh = c.get_str("ssh") ?? ""
+            if valid_host(ssh) {
+                p.computers.push(Computer { ssh: move ssh, connect: c.get_bool("connect") ?? true })
+            }
+        }
+    }
+    (move p, "")
+}
+
+/// The settings as a file.
+pub fn write(p: Prefs) -> str {
+    let mode = match p.mode { .System => "system", .Dark => "dark", .Light => "light" }
+    let rows = match p.rows { .Auto => "auto", .Roomy => "roomy", .Compact => "compact" }
+    let motion = if p.motion { "full" } else { "off" }
+    let out = "mode = \"$mode\"\ndark = ${toml.format_toml_string(p.dark)}\nlight = ${toml.format_toml_string(p.light)}\ntext = ${p.text}\nrows = \"$rows\"\nmotion = \"$motion\"\nevery = ${p.every}\nlines = ${p.lines}\nunit = ${p.unit}\nempty = ${p.empty}\n"
+    for c in p.computers {
+        out.push(
+            "\n[[computers]]\nssh = ${toml.format_toml_string(c.ssh)}\nconnect = ${c.connect}\n"
+        )
+    }
+    out
+}
+
+@derive(std.Json)
+pub struct Seen {
+    /// A project keeps its colour on every computer.
+    @std.Json(default: true)
+    pub colours: Map<str, u8>
+    /// Computer, then container: its last use of memory, in bytes.
+    @std.Json(default: true)
+    pub memory: Map<str, Map<str, u64>>
+    /// Computer, then the project last looked at.
+    @std.Json(default: true)
+    pub project: Map<str, str>
+    pub computer: str = ""
+    /// Width and height of the window, and whether it filled the screen.
+    @std.Json(raw)
+    pub window: str = "null"
+}
+
+pub fn Seen.new() -> Seen {
+    Seen {
+        colours: Map.new<str
+        u8>()
+        memory: Map.new<str
+        Map<str
+        u64>>()
+        project: Map.new<str
+        str>()
+    }
+}
+
+/// The size the window had last.
+pub fn Seen.size(s: Seen) -> (f32, f32) {
+    let parts = s.window.replace("[", "").replace("]", "").split(",")
+    if parts.len() < 2 { return (1280.0, 820.0) }
+    let w = std.num.parse_f64(parts[0].trim()) ?? 1280.0
+    let h = std.num.parse_f64(parts[1].trim()) ?? 820.0
+    (std.num.clamp(w, 940.0, 8000.0).to_f32(), std.num.clamp(h, 600.0, 8000.0).to_f32())
+}
+
+/// The two folders: settings and state. Empty for the demo and the tests, where nothing is read or
+/// kept.
+pub struct Files { pub config: str = "", pub state: str = "" }
+
+priv fn folder(name: str, rest: str) -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var(name) ?? ""
+    let base = if set.starts_with("/") {
+        move set
+    } else {
+        "${std.sys.Env.var("HOME") ?? ""}/$rest"
+    }
+    "$base/berth"
+}
+
+pub fn Files.own() -> Files needs { std.sys.Env } {
+    Files {
+        config: folder("XDG_CONFIG_HOME", ".config")
+        state: folder("XDG_STATE_HOME", ".local/state")
+    }
+}
+
+pub fn Files.prefs(f: Files) -> (Prefs, str) needs { std.sys.Fs } {
+    if f.config.is_empty() { return (Prefs {}, "") }
+    let text = try {
+        std.sys.Fs.read_text("${f.config}/settings.toml")?
+    } catch { _ =>
+        return (Prefs {}, "")
+    }
+    read(text)
+}
+
+pub fn Files.seen(f: Files) -> Seen needs { std.sys.Fs } {
+    if f.state.is_empty() { return Seen.new() }
+    let text = try {
+        std.sys.Fs.read_text("${f.state}/seen.json")?
+    } catch { _ =>
+        return Seen.new()
+    }
+    try { std.json.decode<Seen>(text)? } catch { _ => Seen.new() }
+}
+
+/// Whole or not at all: a full disk or a crash leaves the old file.
+priv fn put(dir: str, name: str, text: str) -> bool needs { std.sys.Fs } {
+    if dir.is_empty() { return true }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/$name.new", text)?
+        std.sys.Fs.rename("$dir/$name.new", "$dir/$name")?
+        true
+    } catch { _ => false }
+}
+
+pub fn Files.keep_prefs(f: Files, p: Prefs) -> bool needs { std.sys.Fs } {
+    put(f.config, "settings.toml", write(p))
+}
+pub fn Files.keep_seen(f: Files, s: Seen) -> bool needs { std.sys.Fs } {
+    put(f.state, "seen.json", std.json.encode(s))
+}

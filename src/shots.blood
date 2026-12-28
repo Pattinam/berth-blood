@@ -1,0 +1,29 @@
+/// The demo with one thing open, for pictures: `tools/blood-local.sh shots`, then
+/// `blood/berth-shots finder|settings|figures|computers|keys|about|dark|attic|boxes|compact`.
+namespace berth.shots
+
+pub fn main() {
+    provide { ui.WindowHost, std.sys.Host } {
+        let s = berth.app.App.new(berth.demo.prefs(), berth.prefs.Seen.new(), true)
+        berth.outside.clock(mut s)
+        berth.demo.start(mut s, 45)
+        let cmds = ui.Cmds.new<berth.app.Msg>()
+        for what in std.os.args() {
+            match what {
+                "finder" => s.on(.Find, mut cmds)
+                "settings" => s.on(.Section { s: .Appearance }, mut cmds)
+                "figures" => s.on(.Section { s: .Reading }, mut cmds)
+                "computers" => s.on(.Section { s: .Computers }, mut cmds)
+                "keys" => s.on(.Section { s: .Keys }, mut cmds)
+                "about" => s.on(.Section { s: .About }, mut cmds)
+                "dark" => s.on(.Set { to: .Mode { v: .Dark } }, mut cmds)
+                "attic" => s.on(.Site { i: 1 }, mut cmds)
+                "boxes" => s.on(.Right, mut cmds)
+                "compact" => s.on(.Set { to: .Rows { v: .Compact } }, mut cmds)
+                "large" => s.on(.Set { to: .Text { n: 125 } }, mut cmds)
+                _ => {}
+            }
+        }
+        berth.run(mut s, berth.prefs.Files {}, 0, false)
+    }
+}

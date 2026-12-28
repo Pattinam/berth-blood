@@ -1,0 +1,302 @@
+/// The link to a computer: this one by Podman's socket, another by the same socket through SSH.
+/// It mends itself. Nothing here waits: `turn` is called when a socket has something to say, and at
+/// least once a second.
+namespace berth.feed
+
+@derive(Eq)
+pub enum Link {
+    /// Not asked for.
+    Off
+    Waiting
+    Up
+    Lost { why: str }
+}
+
+pub enum News {
+    /// Found, or found again.
+    Found
+    Listing { all: Vec<berth.podman.Container>, empty: Vec<str> }
+    Figures { all: Vec<berth.podman.Sample> }
+    Room { room: berth.podman.Room }
+    Lost
+    Said { who: u64, all: Vec<berth.podman.Said> }
+}
+
+priv struct Log { who: u64, wire: berth.http.Wire, cutter: berth.podman.Cutter }
+
+/// What is asked of `berth.ssh`, and how far it is.
+@derive(Copy, Eq)
+pub enum Call { Nothing, Wanted, Open }
+
+pub struct Feed {
+    /// The name `ssh` knows it by; empty for this computer.
+    pub key: str
+    pub link: Link = .Off
+    /// The home folder there, to shorten paths with.
+    pub home: str = ""
+    pub socket: str = ""
+    pub call: Call = .Nothing
+    /// Why SSH gave up.
+    pub refused: str = ""
+    /// Figures cost the computer something, so they are read only while they are looked at.
+    pub every: u64 = 0
+    priv measuring: u64 = 0
+    priv events: berth.http.Wire = berth.http.Wire.new(-1)
+    priv list: berth.http.Wire = berth.http.Wire.new(-1)
+    priv pods: berth.http.Wire = berth.http.Wire.new(-1)
+    priv figures: berth.http.Wire = berth.http.Wire.new(-1)
+    priv logs: Vec<Log> = []
+    /// When to ask for the list again, or to try the link again, or the figures; 0: not.
+    priv ask_at: u64 = 0
+    priv retry_at: u64 = 0
+    priv figures_at: u64 = 0
+    priv tries: u64 = 0
+    /// Sockets that are done with. The window still watches them for a turn, and a new one must not
+    /// get the number of one that is watched: they are closed two turns later.
+    priv grave: Vec<(i32, u64)> = []
+    priv turns: u64 = 0
+}
+
+const MS: u64 = 1_000_000
+
+pub fn Feed.new(key: str) -> Feed { Feed { key: key.clone() } }
+
+priv fn bury(mut f: Feed, w: berth.http.Wire) {
+    if w.raw >= 0 { f.grave.push((w.raw, f.turns)) }
+}
+
+pub fn Feed.wires(f: Feed, mut into: Vec<i32>) {
+    if f.events.raw >= 0 { into.push(f.events.raw) }
+    if f.list.raw >= 0 { into.push(f.list.raw) }
+    if f.pods.raw >= 0 { into.push(f.pods.raw) }
+    if f.figures.raw >= 0 { into.push(f.figures.raw) }
+    for l in f.logs { into.push(l.wire.raw) }
+}
+
+/// The link is wanted, or no longer.
+pub fn Feed.want(mut f: Feed, on: bool) {
+    if on && f.link is .Off {
+        f.link = .Waiting
+        f.retry_at = 1
+        f.tries = 0
+    } else if !on && !(f.link is .Off) {
+        f.drop_all()
+        f.link = .Off
+        f.call = .Nothing
+        f.retry_at = 0
+    }
+}
+
+priv fn Feed.drop_all(mut f: Feed) {
+    let (a, b, c, d) = (
+        std.mem.replace(mut f.events, berth.http.Wire.new(-1)),
+        std.mem.replace(mut f.list, berth.http.Wire.new(-1)),
+        std.mem.replace(mut f.pods, berth.http.Wire.new(-1)),
+        std.mem.replace(mut f.figures, berth.http.Wire.new(-1)),
+    )
+    bury(mut f, a)
+    bury(mut f, b)
+    bury(mut f, c)
+    bury(mut f, d)
+    f.end_logs()
+    f.socket = ""
+    f.ask_at = 0
+    f.figures_at = 0
+}
+
+pub fn Feed.end_logs(mut f: Feed) {
+    for l in f.logs { if l.wire.raw >= 0 { f.grave.push((l.wire.raw, f.turns)) } }
+    f.logs = []
+}
+
+/// Follows the logs of some containers, as they are written.
+pub fn Feed.follow(mut f: Feed, ids: Vec<str>, last: u64) needs { std.sys.Unix, std.sys.Net } {
+    f.end_logs()
+    if f.socket.is_empty() { return }
+    for i in 0..ids.len() {
+        let path = "${berth.podman.API}/containers/${ids[i]}/logs?follow=true&stdout=true&stderr=true&timestamps=true&tail=$last"
+        let wire = berth.http.ask(f.socket, path)
+        if wire.raw >= 0 {
+            f.logs.push(Log { who: i, wire: move wire, cutter: berth.podman.Cutter.new() })
+        }
+    }
+}
+
+priv fn Feed.lose(mut f: Feed, why: str, now: u64, mut news: Vec<News>) {
+    f.drop_all()
+    f.call = .Nothing
+    f.link = .Lost { why: why.clone() }
+    let rest: [u64; 5] = [1, 2, 5, 10, 20]
+    f.retry_at = now + rest[std.num.min(f.tries, 4u64)] * 1000 * MS
+    f.tries += 1
+    news.push(.Lost)
+}
+
+/// Asks for the events first and then for the list, so that nothing slips in between.
+priv fn Feed.begin(mut f: Feed, now: u64, mut news: Vec<News>) needs { std.sys.Unix, std.sys.Net } {
+    let kinds = "%7B%22type%22%3A%5B%22container%22%2C%22pod%22%5D%7D"
+    f.events = berth.http.ask(f.socket, "${berth.podman.API}/events?stream=true&filters=$kinds")
+    if f.events.raw < 0 {
+        f.lose("Podman does not answer at its socket", now, mut news)
+        return
+    }
+    f.ask_at = now
+}
+
+pub fn Feed.turn(
+    mut f: Feed, now: u64, mut news: Vec<News>,
+) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Env } {
+    f.turns += 1
+    for g in f.grave { if g.1 + 2 <= f.turns { berth.http.close(g.0) } }
+    let t = f.turns
+    f.grave.retain { g => g.1 + 2 > t }
+    if f.link is .Off { return }
+
+    if !f.refused.is_empty() {
+        let why = std.mem.replace(mut f.refused, "")
+        f.lose(why, now, mut news)
+    }
+    if f.events.raw < 0 && f.retry_at > 0 && now >= f.retry_at {
+        if f.key.is_empty() {
+            f.home = std.sys.Env.var("HOME") ?? ""
+            let run = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+            let own = "$run/podman/podman.sock"
+            f.retry_at = 0
+            if !run.is_empty() && (std.sys.Fs.exists(own) ?? false) {
+                f.socket = move own
+                f.begin(now, mut news)
+            } else {
+                f.lose(
+                    "Podman's socket is off. Turn it on with: systemctl --user enable --now podman.socket",
+                    now,
+                    mut news,
+                )
+            }
+        } else if f.call is .Nothing {
+            f.call = .Wanted
+        } else if f.call is .Open && !f.socket.is_empty() {
+            f.retry_at = 0
+            f.begin(now, mut news)
+        }
+    }
+
+    f.events.pump()
+    while true {
+        let .Some(line) = f.events.line() else { break }
+        // A project that starts says a dozen things at once.
+        if berth.podman.tells(line) && f.ask_at == 0 { f.ask_at = now + 40 * MS }
+    }
+    if f.events.raw >= 0 && f.events.over {
+        f.lose("the connection ended", now, mut news)
+        return
+    }
+
+    if f.ask_at > 0 && now >= f.ask_at && f.list.raw < 0 && f.pods.raw < 0 {
+        f.ask_at = 0
+        f.list = berth.http.ask(f.socket, "${berth.podman.API}/containers/json?all=true")
+        f.pods = berth.http.ask(f.socket, "${berth.podman.API}/pods/json")
+        if f.list.raw < 0 || f.pods.raw < 0 {
+            f.lose("Podman does not answer at its socket", now, mut news)
+            return
+        }
+    }
+    f.list.pump()
+    f.pods.pump()
+    if f.list.raw >= 0 && f.list.over && f.pods.over { f.listed(now, mut news) }
+
+    f.measure(now, mut news)
+
+    let i: u64 = 0
+    while i < f.logs.len() {
+        let all: Vec<berth.podman.Said> = []
+        f.logs[i].wire.pump()
+        let good = f.logs[i].wire.status == 200
+        let over = f.logs[i].wire.over
+        if good {
+            let body = std.mem.take(mut f.logs[i].wire.body)
+            if body.len() > 0 || over { f.logs[i].cutter.take(body, over, mut all) }
+        }
+        if !all.is_empty() { news.push(.Said { who: f.logs[i].who, all: move all }) }
+        if over || f.logs[i].cutter.broken {
+            f.grave.push((f.logs[i].wire.raw, f.turns))
+            let _ = f.logs.remove(i) ?? continue
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn Feed.listed(mut f: Feed, now: u64, mut news: Vec<News>) {
+    let (a, b) = (
+        std.mem.replace(mut f.list, berth.http.Wire.new(-1)),
+        std.mem.replace(mut f.pods, berth.http.Wire.new(-1)),
+    )
+    bury(mut f, a)
+    bury(mut f, b)
+    let good = !a.broken && !b.broken && a.status == 200 && b.status == 200
+    let got: Option<News> = if !good { .None } else {
+        try {
+            .Some(News.Listing {
+                all: berth.podman.containers(a.body)?, empty: berth.podman.empty_pods(b.body)?
+            })
+        } catch { _ =>
+            .None
+        }
+    }
+    match move got {
+        .None => f.lose("Podman gave an answer berth does not know", now, mut news)
+        .Some(listing) => {
+            f.tries = 0
+            if !(f.link is .Up) {
+                f.link = .Up
+                f.figures_at = now
+                news.push(.Found)
+            }
+            news.push(move listing)
+        }
+    }
+}
+
+priv fn Feed.measure(
+    mut f: Feed, now: u64, mut news: Vec<News>,
+) needs { std.sys.Unix, std.sys.Net, std.sys.Fs } {
+    if f.every != f.measuring {
+        let old = std.mem.replace(mut f.figures, berth.http.Wire.new(-1))
+        bury(mut f, old)
+        f.measuring = f.every
+        f.figures_at = now
+    }
+    if f.every == 0 || !(f.link is .Up) { return }
+    if f.figures.raw < 0 && f.figures_at > 0 && now >= f.figures_at {
+        f.figures = berth.http.ask(
+            f.socket, "${berth.podman.API}/containers/stats?stream=true&interval=${f.every}",
+        )
+        f.figures_at = if f.figures.raw < 0 { now + 1000 * MS } else { 0 }
+    }
+    f.figures.pump()
+    while true {
+        let .Some(line) = f.figures.line() else { break }
+        let got: Option<Vec<berth.podman.Sample>> = try {
+            .Some(berth.podman.samples(line)?)
+        } catch { _ =>
+            .None
+        }
+        if move got is .Some(all) {
+            if f.key.is_empty() {
+                let text = std.sys.Fs.read_text("/proc/meminfo") ?? ""
+                if berth.podman.room(text) is .Some(r) { news.push(.Room { room: r }) }
+            }
+            news.push(.Figures { all: move all })
+        }
+    }
+    if f.figures.raw >= 0 && f.figures.over {
+        let old = std.mem.replace(mut f.figures, berth.http.Wire.new(-1))
+        bury(mut f, old)
+        f.figures_at = now + 300 * MS
+    }
+}
+
+/// Something is due before the second is over.
+pub fn Feed.hurry(f: Feed) -> bool {
+    f.ask_at > 0 || !(f.call is .Nothing) && f.events.raw < 0 || f.grave.len() > 0
+}

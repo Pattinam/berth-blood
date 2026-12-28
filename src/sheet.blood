@@ -1,0 +1,680 @@
+/// What lies over the window: the finder and the settings.
+///
+/// The frame, the theme cards and the segmented choices are after BoltTorrent 2.4.1, and so is
+/// the finder; Copyright 2026 Piwqust, Apache-2.0.
+namespace berth.sheet
+
+/// The dim layer, and a card on it that is `t` of the way there.
+priv fn over(
+    mut v: ui.View<berth.app.Msg>, key: str, p: berth.theme.Palette, t: f32, top: f32,
+    card: |mut ui.View<berth.app.Msg>| -> (),
+) {
+    v.stack(key, ui.Box {
+        h: .Fill
+        style: v.style(ui.Style {
+            overlay: true, blocks_input: true, bg: .Some(p.smoke.scale_alpha(t))
+        })
+    }) { mut v =>
+        berth.view.everywhere(mut v)
+        v.rect("smoke", ui.Box {
+            h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        })
+        v.on_click(berth.app.Msg.Back)
+        v.decorative()
+        v.col("place", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            if top > 0.0 {
+                v.spacer("top", berth.view.fixed(0.0), berth.view.fixed(top))
+            } else {
+                v.spacer("top", berth.view.fixed(0.0), .Fill)
+            }
+            card(mut v)
+            v.spacer("bottom", berth.view.fixed(0.0), .Fill)
+        }
+    }
+}
+
+priv fn card_style(p: berth.theme.Palette, ground: ui.Color, t: f32) -> ui.Style {
+    ui.Style {
+        overlay: true, blocks_input: true, clip_children: true
+        bg: .Some(ground), border_w: 1.0, border: .Some(p.line), radius: 14.0
+        shadow_blur: 36.0, shadow_dy: 14.0, shadow_alpha: if p.dark { 0.5 } else { 0.22 }
+        opacity: berth.view.lead(t)
+    }
+}
+
+// ---- the finder ---------------------------------------------------------------------------------
+
+pub fn finder(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
+    let p = s.pal
+    over(mut v, "finder", p, t, p.u(84.0) - 8.0 * (1.0 - t)) { mut v =>
+        // On its way out only the smoke is left to lift: the answer is already on screen.
+        if !s.finder { return }
+        let wide = std.num.min(p.u(600.0), v.vp().w * 0.92)
+        v.col("card", ui.Box {
+            w: berth.view.fixed(wide), h: .Hug, style: v.style(card_style(p, p.raise, t))
+        }) { mut v =>
+            v.key(.Down, ui.Mods {}, berth.app.Msg.Down)
+            v.key(.Up, ui.Mods {}, berth.app.Msg.Up)
+            for (c, m) in [
+                (110u32, berth.app.Msg.Down), (106u32, berth.app.Msg.Down),
+                (107u32, berth.app.Msg.Up)
+            ] {
+                v.key(.Char { ch: c }, ui.Mods { cmd: true }, m.clone())
+            }
+            v.key(.Enter, ui.Mods {}, berth.app.Msg.FindGo)
+            v.row("head", ui.Box {
+                h: berth.view.fixed(p.u(54.0))
+                align: .Center
+                gap: p.u(4.0)
+                pad: ui.Insets.xy(p.u(18.0), 0.0)
+            }) { mut v =>
+                berth.view.icon(mut v, "sign", "search", 20.0, p.soft, p)
+                berth.view.field(
+                    mut v, "find-box", "A project, a container or a command", s.find, 17.0, p,
+                ) { move change =>
+                    berth.app.Msg.Finding { change }
+                }
+                v.on_key(.Enter, ui.Mods {}, berth.app.Msg.FindGo)
+                berth.view.key(mut v, "esc", "Esc", p)
+            }
+            v.rect("rule", ui.Box {
+                style: v.style(ui.Style { bg: .Some(p.line) }), h: berth.view.fixed(1.0)
+            })
+            v.col("answers", ui.Box {
+                style: v.style(ui.Style { pad: ui.Insets.all(p.u(8.0)) })
+            }) { mut v =>
+                if s.items.is_empty() {
+                    v.row("none", ui.Box {
+                        h: berth.view.fixed(p.u(38.0))
+                        align: .Center
+                        pad: ui.Insets.xy(p.u(12.0), 0.0)
+                    }) { mut v =>
+                        berth.view.say(
+                            mut v, "text", "Nothing has that name", p, 13.5, berth.theme.REGULAR,
+                            p.soft,
+                        )
+                    }
+                    return
+                }
+                let high = p.u(berth.app.FOUND_ROW)
+                let at = berth.app.rows_at([high for _ in s.items], s.found_top, s.found_high())
+                berth.view.rows(
+                    mut v, "found", .Found, berth.view.fixed(s.found_high()), at,
+                ) { mut v, i =>
+                    let on = i == s.item
+                    v.row_ix(i, ui.Box {
+                        h: berth.view.fixed(high)
+                        align: .Center
+                        gap: p.u(12.0)
+                        style: v.style(ui.Style {
+                            bg: if on { .Some(p.sel) } else { .Some(ui.Color.clear()) }
+                            radius: 8.0
+                            pad: ui.Insets.xy(p.u(12.0), 0.0)
+                        })
+                    }) { mut v =>
+                        v.on_click(s.items[i].go.clone())
+                        v.describe_click_label(s.items[i].name)
+                        v.row("sign", ui.Box {
+                            w: berth.view.fixed(p.u(18.0)), align: .Center, justify: .Center
+                        }) { mut v =>
+                            if s.items[i].icon.is_empty() {
+                                berth.view.glyph(
+                                    mut v, "box", s.items[i].state, p.project(s.items[i].colour), p,
+                                )
+                            } else {
+                                berth.view.icon(mut v, "icon", s.items[i].icon, 17.0, p.soft, p)
+                            }
+                        }
+                        berth.view.cut(
+                            mut v, "name", s.items[i].name, .Fill, p, 13.5, berth.theme.MEDIUM,
+                            p.ink,
+                        )
+                        if !s.items[i].more.is_empty() {
+                            berth.view.say(
+                                mut v, "more", s.items[i].more, p, 12.5, berth.theme.REGULAR,
+                                p.faint,
+                            )
+                        }
+                        if !s.items[i].key.is_empty() {
+                            berth.view.key(mut v, "key", s.items[i].key, p)
+                        }
+                    }
+                    v.on_input { move e =>
+                        if e.kind is .Move && !on {
+                            .Send(berth.app.Msg.FindAt { i })
+                        } else {
+                            .Pass
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- the settings -------------------------------------------------------------------------------
+
+/// The keys as the settings list them.
+priv const KEYS: [(str, str, str); 12] = [
+    ("Move up and down", "J", "K"), ("Projects, containers", "H", "L"),
+    ("First, last", "G G", "Shift G"),
+    ("Only this container's logs, or all", "Enter", ""), ("Search the logs", "/", ""),
+    ("Read long lines sideways", "Shift H", "Shift L"),
+    ("Open the address", "O", ""), ("Next computer", "M", ""),
+    ("Find anything, or run a command", "Ctrl P", ""),
+    ("Settings", "Ctrl ,", ""), ("Close what is open", "Esc", ""), ("Quit", "Ctrl Q", ""),
+]
+
+priv fn heading(mut v: ui.View<berth.app.Msg>, text: str, p: berth.theme.Palette) {
+    v.row(text, ui.Box {
+        pad: ui.Insets { left: 0.0, right: 0.0, top: p.u(22.0), bottom: p.u(9.0) }
+    }) { mut v =>
+        berth.view.say(mut v, "text", text, p, 15.0, berth.theme.SEMIBOLD, p.ink)
+    }
+}
+
+priv fn card(
+    mut v: ui.View<berth.app.Msg>,
+    key: str,
+    p: berth.theme.Palette,
+    body: |mut ui.View<berth.app.Msg>| -> (),
+) {
+    v.col(key, ui.Box {
+        style: v.style(ui.Style {
+            bg: .Some(p.panel)
+            border_w: 1.0
+            border: .Some(p.line)
+            radius: 12.0
+            clip_children: true
+        })
+    }) { mut v =>
+        body(mut v)
+    }
+}
+
+priv fn rule(mut v: ui.View<berth.app.Msg>, key: str, p: berth.theme.Palette) {
+    v.rect(key, ui.Box { style: v.style(ui.Style { bg: .Some(p.hair) }), h: berth.view.fixed(1.0) })
+}
+
+/// A setting: its name, what it does, and its control.
+priv fn line(
+    mut v: ui.View<berth.app.Msg>, first: bool, name: str, about: str, p: berth.theme.Palette,
+    control: |mut ui.View<berth.app.Msg>| -> (),
+) {
+    if !first { rule(mut v, "over $name", p) }
+    v.row(name, ui.Box {
+        align: .Center, gap: p.u(18.0), pad: ui.Insets.xy(p.u(18.0), p.u(12.0))
+    }) { mut v =>
+        v.col("words", ui.Box { w: .Fill }) { mut v =>
+            berth.view.say(mut v, "name", name, p, 13.5, berth.theme.MEDIUM, p.ink)
+            if !about.is_empty() {
+                berth.view.say(mut v, "about", about, p, 12.5, berth.theme.REGULAR, p.faint)
+            }
+        }
+        control(mut v)
+    }
+}
+
+/// Several choices side by side, one of them on.
+priv fn choice(
+    mut v: ui.View<berth.app.Msg>, p: berth.theme.Palette, all: Vec<(str, bool, berth.app.Set)>,
+) {
+    v.row("choice", ui.Box {
+        w: .Hug
+        gap: p.u(2.0)
+        style: v.style(ui.Style { bg: .Some(p.sel), radius: 9.0, pad: ui.Insets.all(p.u(3.0)) })
+    }) { mut v =>
+        for i in 0..all.len() {
+            berth.view.segment(mut v, i, "", all[i].0, all[i].1, false, p, .Set { to: all[i].2 })
+        }
+    }
+}
+
+/// A switch, 38 by 22.
+priv fn toggle(mut v: ui.View<berth.app.Msg>, on: bool, p: berth.theme.Palette, to: berth.app.Set) {
+    let t = v.spring("on", if on { 1.0 } else { 0.0 }, berth.view.TOGGLE)
+    let u = p.u(1.0)
+    v.row("switch", ui.Box {
+        w: berth.view.fixed(38.0 * u)
+        h: berth.view.fixed(22.0 * u)
+        style: v.style(ui.Style { bg: .Some(berth.theme.mix(p.btn, p.ghost, t)), radius: 11.0 * u })
+    }) { mut v =>
+        v.on_click(berth.app.Msg.Set { to })
+        v.describe_switch(on)
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new((3.0 + 16.0 * t) * u, 3.0 * u, 16.0 * u, 16.0 * u)
+            fill: berth.theme.mix(p.btnt, p.panel, t)
+            radius: 8.0 * u
+        })
+    }
+}
+
+/// A theme as a small picture of the window.
+priv fn theme_card(mut v: ui.View<berth.app.Msg>, i: u64, on: bool, p: berth.theme.Palette) {
+    let q = berth.theme.Palette.of(i, p.k)
+    let edge = if on { p.ink } else { p.line }
+    v.col(berth.theme.PRESETS[i].key, ui.Box {
+        w: berth.view.fixed(p.u(108.0))
+        h: berth.view.fixed(p.u(98.0))
+        style: v.style(ui.Style {
+            border_w: 1.0
+            border: .Some(edge)
+            hover_border: .Some(if on { p.ink } else { p.ghost })
+            radius: 10.0
+            clip_children: true
+        })
+    }) { mut v =>
+        v.on_click(berth.app.Msg.Set { to: .Theme { i } })
+        v.describe_click_label("${berth.theme.PRESETS[i].name} theme")
+        let k = p.k
+        let _ = v.paint_rect(berth.view.mark_at(k, 1.0, 1.0, 106.0, 65.0, 9.0, q.ground))
+        let _ = v.paint_rect(berth.view.mark_at(k, 1.0, 20.0, 106.0, 46.0, 0.0, q.ground))
+        let x: f32 = 10.0
+        for (n, many) in [(0u8, 3u64), (1u8, 2u64), (2u8, 2u64)] {
+            for _ in 0..many {
+                let _ = v.paint_rect(berth.view.mark_at(k, x, 10.0, 9.0, 6.0, 1.0, q.project(n)))
+                x += 10.5
+            }
+            x += 3.5
+        }
+        let _ = v.paint_rect(berth.view.mark_at(k, 10.0, 21.0, 88.0, 35.0, 5.0, q.line))
+        let _ = v.paint_rect(berth.view.mark_at(k, 11.0, 22.0, 86.0, 33.0, 4.0, q.panel))
+        let _ = v.paint_rect(berth.view.mark_at(k, 18.0, 36.0, 26.0, 5.0, 2.5, q.ink))
+        let _ = v.paint_rect(berth.view.mark_at(k, 49.0, 36.0, 14.0, 5.0, 2.5, q.faint))
+        let _ = v.paint_rect(berth.view.mark_at(k, 74.0, 36.0, 16.0, 5.0, 2.5, q.btn))
+        v.spacer("picture", berth.view.fixed(0.0), berth.view.fixed(p.u(66.0)))
+        v.row("name", ui.Box {
+            h: .Fill, align: .Center, pad: ui.Insets.xy(p.u(10.0), 0.0)
+        }) { mut v =>
+            berth.view.cut(
+                mut v, "name", berth.theme.PRESETS[i].name, .Fill, p, 13.5, berth.theme.MEDIUM,
+                p.ink,
+            )
+            if on {
+                v.row("on", ui.Box {
+                    w: berth.view.fixed(p.u(17.0))
+                    h: berth.view.fixed(p.u(17.0))
+                    align: .Center
+                    justify: .Center
+                    style: v.style(ui.Style { bg: .Some(p.btn), radius: p.u(8.5) })
+                }) { mut v =>
+                    berth.view.icon(mut v, "check", "check", 13.0, p.btnt, p)
+                }
+            }
+        }
+    }
+}
+
+priv fn themes(s: berth.app.App, mut v: ui.View<berth.app.Msg>, dark: bool) {
+    let p = s.pal
+    let now = berth.theme.find(if dark { s.prefs.dark } else { s.prefs.light }, dark)
+    rule(mut v, if dark { "over dark" } else { "over light" }, p)
+    v.col(if dark { "dark" } else { "light" }, ui.Box {
+        gap: p.u(9.0), pad: ui.Insets.xy(p.u(18.0), p.u(14.0))
+    }) { mut v =>
+        v.row("title", ui.Box { align: .Center, gap: p.u(8.0) }) { mut v =>
+            berth.view.say(
+                mut v, "text", if dark { "When dark" } else { "When light" }, p, 13.5,
+                berth.theme.MEDIUM, p.soft,
+            )
+            if dark == p.dark {
+                v.row("now", ui.Box {
+                    w: .Hug
+                    style: v.style(ui.Style {
+                        bg: .Some(p.sel), radius: 9.0, pad: ui.Insets.xy(p.u(7.0), 1.0)
+                    })
+                }) { mut v =>
+                    berth.view.say(mut v, "text", "on screen", p, 11.5, berth.theme.REGULAR, p.ink)
+                }
+            }
+        }
+        v.row("cards", ui.Box { gap: p.u(10.0) }) { mut v =>
+            for i in 0..berth.theme.PRESETS.len() {
+                if berth.theme.PRESETS[i].dark == dark { theme_card(mut v, i, i == now, p) }
+            }
+        }
+    }
+}
+
+priv fn appearance(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    let q = s.prefs.clone()
+    heading(mut v, "Theme", p)
+    card(mut v, "theme", p) { mut v =>
+        line(mut v, true, "Light or dark", "", p) { mut v =>
+            choice(mut v, p, [
+                ("Match the system", q.mode is .System, .Mode { v: .System }),
+                ("Dark", q.mode is .Dark, .Mode { v: .Dark }),
+                ("Light", q.mode is .Light, .Mode { v: .Light }),
+            ])
+        }
+        themes(s, mut v, true)
+        themes(s, mut v, false)
+    }
+    heading(mut v, "Window", p)
+    card(mut v, "window", p) { mut v =>
+        line(mut v, true, "Text size", "Everything grows with it", p) { mut v =>
+            choice(mut v, p, [("$n%", q.text == n, .Text { n }) for n in [90u64, 100, 110, 125]])
+        }
+        line(
+            mut v, false, "Rows", "By their number: compact from eight containers on", p,
+        ) { mut v =>
+            choice(mut v, p, [
+                ("By their number", q.rows is .Auto, .Rows { v: .Auto }),
+                ("Roomy", q.rows is .Roomy, .Rows { v: .Roomy }),
+                ("Compact", q.rows is .Compact, .Rows { v: .Compact }),
+            ])
+        }
+        line(
+            mut v, false, "Movement",
+            "Boxes come down, choices fade. Never longer than 0.2 seconds", p,
+        ) { mut v =>
+            toggle(mut v, q.motion, p, .Motion)
+        }
+    }
+}
+
+priv fn reading(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    let q = s.prefs.clone()
+    heading(mut v, "Figures", p)
+    card(mut v, "figures", p) { mut v =>
+        line(mut v, true, "Look every", "Only at the computer on screen", p) { mut v =>
+            choice(mut v, p, [("$n s", q.every == n, .Every { n }) for n in [1u64, 2, 5, 10]])
+        }
+        line(
+            mut v, false, "One box on the deck is",
+            "To fit: 32 MB, or more when there is much to show", p,
+        ) { mut v =>
+            choice(mut v, p, [
+                (if n == 0 { "To fit" } else { "$n MB" }, q.unit == n, .Unit { n })
+                for n in [0u64, 32, 64, 128, 256]
+            ])
+        }
+    }
+    heading(mut v, "Lists", p)
+    card(mut v, "lists", p) { mut v =>
+        line(
+            mut v, true, "Earlier lines of each log", "New ones always come by themselves", p,
+        ) { mut v =>
+            choice(mut v, p, [("$n", q.lines == n, .Lines { n }) for n in [100u64, 200, 500, 1000]])
+        }
+        line(
+            mut v,
+            false,
+            "Projects with nothing in them",
+            "Pods that were made and never filled",
+            p,
+        ) { mut v =>
+            toggle(mut v, q.empty, p, .Empty)
+        }
+    }
+}
+
+priv fn computer(
+    mut v: ui.View<berth.app.Msg>, key: str, sign: str, name: str, link: berth.feed.Link,
+    p: berth.theme.Palette, more: |mut ui.View<berth.app.Msg>| -> (),
+) {
+    let (words, ink) = match link {
+        .Up => ("Connected", p.ok)
+        .Waiting => ("Connecting", p.soft)
+        .Off => ("Connects when you choose it", p.faint)
+        .Lost { why } => (why.clone(), p.warn)
+    }
+    v.row(key, ui.Box {
+        align: .Center, gap: p.u(14.0), pad: ui.Insets.xy(p.u(18.0), p.u(12.0))
+    }) { mut v =>
+        berth.view.icon(mut v, "sign", sign, 20.0, p.soft, p)
+        v.col("words", ui.Box { w: .Fill }) { mut v =>
+            berth.view.say(mut v, "name", name, p, 13.5, berth.theme.MEDIUM, p.ink)
+            berth.view.say(mut v, "link", words, p, 12.5, berth.theme.REGULAR, ink)
+        }
+        more(mut v)
+    }
+}
+
+priv fn computers(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    heading(mut v, "Your computers", p)
+    card(mut v, "computers", p) { mut v =>
+        computer(mut v, "here", "laptop", s.sites[0].name(), s.sites[0].feed.link, p) { mut _v => }
+        for i in 0..s.prefs.computers.len() {
+            let c = s.prefs.computers[i].clone()
+            let link: berth.feed.Link = .Off
+            for x in s.sites { if x.key == c.ssh { link = x.feed.link.clone() } }
+            rule(mut v, "over ${c.ssh}", p)
+            computer(mut v, c.ssh, "tower", c.ssh, link, p) { mut v =>
+                berth.view.say(
+                    mut v, "at the start", "Connect at the start", p, 12.5, berth.theme.REGULAR,
+                    p.soft,
+                )
+                toggle(mut v, c.connect, p, .Connect { i })
+                v.row("forget", ui.Box {
+                    w: .Hug
+                    h: berth.view.fixed(p.u(28.0))
+                    align: .Center
+                    style: v.style(ui.Style {
+                        hover_bg: .Some(p.sel), radius: 7.0, pad: ui.Insets.xy(p.u(10.0), 0.0)
+                    })
+                }) { mut v =>
+                    v.on_click(berth.app.Msg.Set { to: .Forget { i } })
+                    berth.view.say(
+                        mut v, "text", "Remove from the list", p, 13.5, berth.theme.REGULAR, p.soft,
+                    )
+                }
+            }
+        }
+        rule(mut v, "over add", p)
+        v.row("add", ui.Box {
+            align: .Center, gap: p.u(10.0), pad: ui.Insets.xy(p.u(18.0), p.u(12.0))
+        }) { mut v =>
+            v.row("box", ui.Box {
+                w: .Fill
+                h: berth.view.fixed(p.u(34.0))
+                align: .Center
+                style: v.style(ui.Style {
+                    bg: .Some(p.raise)
+                    border_w: 1.0
+                    border: .Some(p.line)
+                    radius: 8.0
+                    pad: ui.Insets.xy(p.u(4.0), 0.0)
+                })
+            }) { mut v =>
+                berth.view.field(
+                    mut v, "add-box", "Name, as you type it after ssh", s.add, 13.5, p,
+                ) { move change =>
+                    berth.app.Msg.Adding { change }
+                }
+                v.on_key(.Enter, ui.Mods {}, berth.app.Msg.Add)
+                v.on_key(.Escape, ui.Mods {}, berth.app.Msg.Leave { clear: false })
+            }
+            let good = berth.prefs.valid_host(s.to_add())
+            v.row("button", ui.Box {
+                w: .Hug
+                h: berth.view.fixed(p.u(34.0))
+                align: .Center
+                style: v.style(ui.Style {
+                    bg: .Some(if good { p.btn } else { p.sel })
+                    radius: 8.0
+                    pad: ui.Insets.xy(p.u(16.0), 0.0)
+                })
+            }) { mut v =>
+                v.on_click(berth.app.Msg.Add)
+                berth.view.say(
+                    mut v, "text", "Add", p, 13.5, berth.theme.MEDIUM,
+                    if good { p.btnt } else { p.faint },
+                )
+            }
+        }
+    }
+    v.spacer("gap", berth.view.fixed(0.0), berth.view.fixed(p.u(12.0)))
+    berth.view.say(
+        mut v,
+        "how",
+        "berth reaches another computer through SSH with the key you already have, and opens no port on it. It needs Podman's socket there: systemctl --user enable --now podman.socket",
+        p,
+        13.5,
+        berth.theme.REGULAR,
+        p.soft,
+    )
+}
+
+priv fn keys(mut v: ui.View<berth.app.Msg>, p: berth.theme.Palette) {
+    v.spacer("gap", berth.view.fixed(0.0), berth.view.fixed(p.u(22.0)))
+    card(mut v, "keys", p) { mut v =>
+        for i in 0..KEYS.len() {
+            line(mut v, i == 0, KEYS[i].0, "", p) { mut v =>
+                v.row("keys", ui.Box { w: .Hug, gap: p.u(5.0) }) { mut v =>
+                    berth.view.key(mut v, "one", KEYS[i].1, p)
+                    if !KEYS[i].2.is_empty() { berth.view.key(mut v, "other", KEYS[i].2, p) }
+                }
+            }
+        }
+    }
+}
+
+priv fn about(mut v: ui.View<berth.app.Msg>, p: berth.theme.Palette) {
+    v.spacer("gap", berth.view.fixed(0.0), berth.view.fixed(p.u(22.0)))
+    card(mut v, "about", p) { mut v =>
+        let all: [(str, str)] = [
+            (
+                "berth",
+                "Version ${berth.VERSION}, in Blood. This version only looks: it cannot start, stop or delete anything.",
+            ),
+            (
+                "Licence",
+                "Apache License, version 2.0. It comes without any warranty.",
+            ),
+            (
+                "Thanks",
+                "To BoltTorrent by Piwqust (Apache), for its movement, themes and settings; to Blood and its ui package; to the with icons set (MIT); and to Archivo and Commit Mono (Open Font License).",
+            ),
+        ]
+        for i in 0..all.len() {
+            if i > 0 { rule(mut v, "over ${all[i].0}", p) }
+            v.col(all[i].0, ui.Box {
+                gap: p.u(2.0), pad: ui.Insets.xy(p.u(18.0), p.u(13.0))
+            }) { mut v =>
+                berth.view.say(mut v, "name", all[i].0, p, 13.5, berth.theme.MEDIUM, p.ink)
+                berth.view.say(mut v, "text", all[i].1, p, 13.5, berth.theme.REGULAR, p.soft)
+            }
+        }
+    }
+}
+
+pub fn settings(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
+    let p = s.pal
+    let (w, h) = (
+        std.num.min(p.u(1010.0), v.vp().w * 0.94), std.num.min(p.u(760.0), v.vp().h - p.u(88.0)),
+    )
+    over(mut v, "sheet", p, t, (v.vp().h - h) / 2.0 + 8.0 * (1.0 - t)) { mut v =>
+        v.row("card", ui.Box {
+            w: berth.view.fixed(w)
+            h: berth.view.fixed(h)
+            style: v.style(card_style(p, p.ground, t))
+        }) { mut v =>
+            v.col("sections", ui.Box {
+                w: berth.view.fixed(p.u(218.0))
+                h: .Fill
+                gap: p.u(2.0)
+                pad: ui.Insets.all(p.u(12.0))
+            }) { mut v =>
+                v.row("title", ui.Box {
+                    pad: ui.Insets { left: p.u(11.0), right: 0.0, top: p.u(8.0), bottom: p.u(12.0) }
+                }) { mut v =>
+                    berth.view.say(mut v, "text", "Settings", p, 19.0, berth.theme.BOLD, p.ink)
+                }
+                for x in berth.app.SECTIONS {
+                    let on = x == s.section
+                    let ink = if on { p.ink } else { p.soft }
+                    v.row(x.name(), ui.Box {
+                        h: berth.view.fixed(p.u(34.0))
+                        align: .Center
+                        gap: p.u(11.0)
+                        style: v.style(ui.Style {
+                            bg: if on { .Some(p.panel) } else { .None }
+                            hover_bg: .Some(if on { p.panel } else { p.hover() })
+                            radius: 8.0
+                            pad: ui.Insets.xy(p.u(11.0), 0.0)
+                        })
+                    }) { mut v =>
+                        v.on_click(berth.app.Msg.Section { s: x })
+                        berth.view.icon(mut v, "sign", x.icon(), 18.0, ink, p)
+                        berth.view.say(mut v, "name", x.name(), p, 13.5, berth.theme.MEDIUM, ink)
+                    }
+                }
+            }
+            v.rect("rule", ui.Box {
+                w: berth.view.fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(p.line) })
+            })
+            v.col("right", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.row("head", ui.Box {
+                    h: berth.view.fixed(p.u(72.0))
+                    align: .Center
+                    gap: p.u(13.0)
+                    pad: ui.Insets.xy(p.u(26.0), 0.0)
+                }) { mut v =>
+                    v.row("sign", ui.Box {
+                        w: berth.view.fixed(p.u(38.0))
+                        h: berth.view.fixed(p.u(38.0))
+                        align: .Center
+                        justify: .Center
+                        style: v.style(ui.Style {
+                            bg: .Some(p.panel), border_w: 1.0, border: .Some(p.line), radius: 9.0
+                        })
+                    }) { mut v =>
+                        berth.view.icon(mut v, "icon", s.section.icon(), 20.0, p.ink, p)
+                    }
+                    v.col("words", ui.Box { w: .Fill }) { mut v =>
+                        berth.view.say(
+                            mut v, "name", s.section.name(), p, 16.0, berth.theme.SEMIBOLD, p.ink,
+                        )
+                        berth.view.say(
+                            mut v, "about", s.section.about(), p, 12.5, berth.theme.REGULAR, p.soft,
+                        )
+                    }
+                    v.row("close", ui.Box {
+                        w: berth.view.fixed(p.u(32.0))
+                        h: berth.view.fixed(p.u(32.0))
+                        align: .Center
+                        justify: .Center
+                        style: v.style(ui.Style { hover_bg: .Some(p.sel), radius: 8.0 })
+                    }) { mut v =>
+                        v.on_click(berth.app.Msg.Settings)
+                        v.describe_click_label("Close the settings")
+                        berth.view.icon(mut v, "sign", "x", 18.0, p.soft, p)
+                    }
+                }
+                v.rect("rule", ui.Box {
+                    style: v.style(ui.Style { bg: .Some(p.line) }), h: berth.view.fixed(1.0)
+                })
+                if !s.trouble.is_empty() {
+                    v.row("trouble", ui.Box {
+                        style: v.style(ui.Style {
+                            bg: .Some(p.sel), pad: ui.Insets.xy(p.u(26.0), p.u(9.0))
+                        })
+                    }) { mut v =>
+                        berth.view.say(
+                            mut v, "text", s.trouble, p, 13.5, berth.theme.REGULAR, p.warn,
+                        )
+                    }
+                }
+                v.scroll(s.section.name(), ui.Box { h: .Fill }) { mut v =>
+                    v.col("page", ui.Box {
+                        pad: ui.Insets {
+                            left: p.u(26.0), right: p.u(26.0), top: 0.0, bottom: p.u(26.0)
+                        }
+                    }) { mut v =>
+                        match s.section {
+                            .Appearance => appearance(s, mut v)
+                            .Reading => reading(s, mut v)
+                            .Computers => computers(s, mut v)
+                            .Keys => keys(mut v, p)
+                            .About => about(mut v, p)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,38 @@
+namespace berth.words_tests
+
+test "memory and time as a person says them" {
+    let mb: u64 = 1048576
+    assert berth.words.memory(0) == "0 MB" && berth.words.memory(1000) == "under 1 MB"
+    assert berth.words.memory(684 * mb) == "684 MB" && berth.words.memory(1000 * mb) == "1.0 GB"
+    assert berth.words.memory(1240 * mb) == "1.2 GB" && berth.words.memory(20480 * mb) == "20 GB"
+    assert berth.words.long(42) == "42 s" && berth.words.long(8040) == "2 h 14 min"
+        && berth.words.long(7200) == "2 h"
+    assert berth.words.long(86400) == "1 day" && berth.words.long(200000) == "2 days"
+    assert berth.words.about(8040) == "2 h"
+}
+
+test "only some ends need a look" {
+    let c = berth.podman.Container { id: "a", name: "a", ended: 1000, exit: 137 }
+    assert berth.words.state(c, 1060) == ("stopped 1 min ago", false)
+    c.exit = 3
+    assert berth.words.state(c, 1060) == ("error 3, 1 min ago", true)
+    c.ended = -62135596800
+    assert berth.words.state(c, 1060) == ("never started", false)
+}
+
+test "images, addresses and trouble" {
+    assert berth.words.image("docker.io/library/mongo:9.0.9") == "mongo:9.0.9"
+    assert berth.words.image("quay.io/a/b@sha256:0/1") == "b" && berth.words.image("x") == "x"
+    let p = berth.podman.Port { host: 8080, inside: 80, open: true }
+    assert berth.words.web(p) && berth.words.address(p, "attic") == "attic:8080"
+        && berth.words.address(p, "") == "localhost:8080"
+    assert berth.words.trouble("2026 [Error] no") && berth.words.trouble("a warning")
+        && berth.words.trouble("PANIC")
+    assert !berth.words.trouble("terrors of the deep") && !berth.words.trouble("")
+}
+
+test "a line of another day has its date" {
+    assert berth.words.clock(1798167324000, 0, 1798167400) == "02:55:24"
+    assert berth.words.clock(1798167324000, -28800, 1798167400) == "18:55:24"
+    assert berth.words.clock(1798167324000, 0, 1798367400) == "25 Dec 02:55"
+}

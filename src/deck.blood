@@ -1,0 +1,113 @@
+/// The deck: every project a stack of boxes, each box so much memory, the boxes of one container
+/// joined. `plan` says what lies where; `berth.view` draws it.
+namespace berth.deck
+
+pub const ROWS: u64 = 5
+pub const HIGH: f32 = 25.0
+/// The air between two stacks.
+priv const BETWEEN: f32 = 26.0
+priv const MB: u64 = 1048576
+
+/// What the deck has to know of a project: does it run, and how much each container takes.
+pub struct Pile {
+    pub live: bool
+    pub bytes: Vec<u64>
+    /// The width of the words over it and under it: a stack is never narrower.
+    pub words: f32
+}
+
+pub struct Stack {
+    /// Its place among the piles.
+    pub of: u64
+    pub x: f32
+    /// The room it takes, and the part of it that boxes cover.
+    pub room: f32
+    pub wide: f32
+    /// The container of each box: up the first column, then up the next.
+    pub cells: Vec<u64>
+}
+
+pub struct Plan {
+    /// One box, in MB.
+    pub unit: u64
+    pub wide: f32
+    pub stacks: Vec<Stack>
+    /// Projects there was no room for.
+    pub out: u64
+}
+
+pub fn boxes(bytes: u64, unit: u64) -> u64 {
+    std.num.max((bytes + unit * MB / 2) / (unit * MB), 1u64)
+}
+
+/// The largest boxes with which all that runs fits into `width`; then as many of the stopped
+/// projects as there is still room for. `unit`: one box in MB, or 0 to find it.
+pub fn plan(piles: Vec<Pile>, width: f32, unit: u64) -> Plan {
+    let units: Vec<u64> = if unit > 0 { [unit] } else { [32, 64, 128, 256, 512, 1024] }
+    let live: u64 = 0
+    for p in piles { if p.live { live += 1 } }
+    let best = lay(piles, width, units[0], 36.0)
+    for u in units {
+        for wide in [36.0f32, 30.0, 24.0] {
+            best = lay(piles, width, u, wide)
+            let n: u64 = 0
+            for s in best.stacks { if piles[s.of].live { n += 1 } }
+            if n == live { return best }
+        }
+    }
+    best
+}
+
+priv fn lay(piles: Vec<Pile>, width: f32, unit: u64, wide: f32) -> Plan {
+    let x: f32 = 0.0
+    let stacks: Vec<Stack> = []
+    for live in [true, false] {
+        for of in 0..piles.len() {
+            if piles[of].live != live || piles[of].bytes.is_empty() { continue }
+            let cells: Vec<u64> = []
+            for i in 0..piles[of].bytes.len() {
+                for _ in 0..boxes(piles[of].bytes[i], unit) { cells.push(i) }
+            }
+            let covered = ((cells.len() + ROWS - 1) / ROWS).to_f32() * wide
+            let room = std.num.max(covered, piles[of].words)
+            if x + room > width { continue }
+            stacks.push(Stack { of, x, room, wide: covered, cells: move cells })
+            x += room + BETWEEN
+        }
+    }
+    let out = piles.len() - stacks.len()
+    Plan { unit, wide, stacks: move stacks, out }
+}
+
+/// The container of a box; -1 where there is none.
+pub fn Stack.at(s: Stack, col: i64, row: i64) -> i64 {
+    if col < 0 || row < 0 || row >= ROWS.to_i64() { return -1 }
+    let i = (col * ROWS.to_i64() + row).to_u64()
+    if i < s.cells.len() { s.cells[i].to_i64() } else { -1 }
+}
+
+/// The container of the box at a place counted from the stack's lower left corner.
+pub fn Stack.hit(s: Stack, x: f32, up: f32, wide: f32) -> i64 {
+    if x < 0.0 || up < 0.0 { return -1 }
+    s.at((x / wide).to_i64(), (up / HIGH).to_i64())
+}
+
+/// Where a container's name goes: the longest run of its boxes along a row, the upper one of
+/// two alike. The first column of the run, its row, and how many boxes long it is.
+pub fn Stack.sign(s: Stack, who: u64) -> Option<(u64, u64, u64)> {
+    let best: (u64, u64, u64) = (0, 0, 0)
+    let cols = (s.cells.len() + ROWS - 1) / ROWS
+    for r in 0..ROWS {
+        let row = ROWS - 1 - r
+        let first: u64 = 0
+        let n: u64 = 0
+        for c in 0..cols {
+            if s.at(c.to_i64(), row.to_i64()) == who.to_i64() {
+                if n == 0 { first = c }
+                n += 1
+            }
+        }
+        if n > best.2 { best = (first, row, n) }
+    }
+    if best.2 > 0 { .Some(best) } else { .None }
+}

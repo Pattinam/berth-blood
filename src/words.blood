@@ -1,0 +1,143 @@
+/// Numbers and times as a person says them.
+namespace berth.words
+
+/// With one digit after the point.
+pub fn tenth(v: f64) -> str {
+    let t = (std.num.max(v, 0.0) * 10.0 + 0.5).to_u64()
+    "${t / 10}.${t % 10}"
+}
+
+pub fn memory(bytes: u64) -> str {
+    let mb = bytes.to_f64() / 1048576.0
+    if mb >= 10235.0 { return "${(mb / 1024.0 + 0.5).to_u64()} GB" }
+    if mb >= 999.5 { return "${tenth(mb / 1024.0)} GB" }
+    if mb > 0.0 && mb < 0.5 { return "under 1 MB" }
+    "${(mb + 0.5).to_u64()} MB"
+}
+
+/// A length of time, by its two largest parts at most.
+pub fn long(seconds: i64) -> str {
+    let s = std.num.max(seconds, 0)
+    let (m, h, d) = (s / 60, s / 3600, s / 86400)
+    if d >= 2 {
+        "$d days"
+    } else if d == 1 {
+        "1 day"
+    } else if h >= 1 && m % 60 > 0 {
+        "$h h ${m % 60} min"
+    } else if h >= 1 {
+        "$h h"
+    } else if m >= 1 {
+        "$m min"
+    } else {
+        "$s s"
+    }
+}
+
+/// The same by its largest part alone.
+pub fn about(seconds: i64) -> str {
+    if seconds >= 3600 && seconds < 86400 { "${seconds / 3600} h" } else { long(seconds) }
+}
+
+/// How a container is, and whether that needs a look.
+pub fn state(c: berth.podman.Container, now: i64) -> (str, bool) {
+    match c.state {
+        .Paused => ("paused", false)
+        .Moving => ("changing", false)
+        .Running => match c.health {
+            .Bad => ("fails its check", true)
+            .Starting => ("starting", false)
+            _ => (long(now - c.started), false)
+        }
+        .Stopped => {
+            if c.ended <= 0 { return ("never started", false) }
+            // Told to stop, a program ends with one of these.
+            if c.exit == 0 || c.exit == 130 || c.exit == 137 || c.exit == 143 {
+                ("stopped ${about(now - c.ended)} ago", false)
+            } else {
+                ("error ${c.exit}, ${about(now - c.ended)} ago", true)
+            }
+        }
+    }
+}
+
+/// `mongo:9.0.9` of `docker.io/library/mongo:9.0.9`.
+pub fn image(name: str) -> str {
+    let from: u64 = 0
+    let to = name.len()
+    for i in 0..name.len() {
+        if name.byte(i) == '@' {
+            to = i
+            break
+        }
+        if name.byte(i) == '/' { from = i + 1 }
+    }
+    name[from..to].clone()
+}
+
+/// Most likely something for a browser.
+pub fn web(p: berth.podman.Port) -> bool {
+    let i = p.inside
+    p.tcp
+        && (i == 80 || i == 443 || i >= 3000 && i <= 3010 || i == 4000 || i == 4200 || i == 5000 || i == 5173 || i >= 8000 && i <= 8999 || i == 9000 || i == 9090 || i == 9443)
+}
+
+/// Where a port is found from this computer: at `host`, unless it answers only at home.
+pub fn address(p: berth.podman.Port, host: str) -> str {
+    let at = if p.open && !host.is_empty() { host.clone() } else { "localhost" }
+    "$at:${p.host}"
+}
+
+priv fn letter(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+priv fn sign(word: [u8]) -> bool {
+    for s in ["error", "fatal", "panic", "critical", "exception", "warn", "warning"] {
+        if s.len() != word.len() { continue }
+        let same = true
+        for i in 0..word.len() { if letter(word[i]) != s.byte(i) { same = false } }
+        if same { return true }
+    }
+    false
+}
+
+/// A line of a log that tells of trouble, in its first sixty words.
+pub fn trouble(text: str) -> bool {
+    let b = std.bytes.of_str(text)
+    let from: u64 = 0
+    let n: u64 = 0
+    for i in 0..b.len() + 1 {
+        let l = if i < b.len() { letter(b[i]) } else { 0u8 }
+        if l >= 'a' && l <= 'z' { continue }
+        if i - from >= 4 && i - from <= 9 && sign(b.view_of()[from..i]) { return true }
+        from = i + 1
+        n += 1
+        if n >= 60 { return false }
+    }
+    false
+}
+
+pub fn letters(of: str) -> u64 {
+    let n: u64 = 0
+    for _ in of.chars() { n += 1 }
+    n
+}
+
+/// In small letters, for looking things up. Other alphabets stay as they are.
+pub fn small(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for b in std.bytes.of_str(text) { out.push_bytes([letter(b)]) }
+    out.to_str() ?? text.clone()
+}
+
+/// The time of a line: of today by the clock, of another day with its date. `offset`: this
+/// computer's time ahead of UTC, in seconds.
+pub fn clock(ms: i64, offset: i64, now: i64) -> str {
+    let there = std.time.Timestamp { ns: ms * 1_000_000 }
+    let here = std.time.Timestamp { ns: now * 1_000_000_000 }
+    let (a, b) = (std.time.at_offset(there, offset), std.time.at_offset(here, offset))
+    if a.date == b.date {
+        std.time.format_civil(a, "%H:%M:%S")
+    } else {
+        "${a.date.day.to_u64()} ${std.time.format_civil(a, "%b %H:%M")}"
+    }
+}

@@ -1,0 +1,713 @@
+/// What berth looks like. Nothing here changes anything: `draw` reads the app and says what is on
+/// screen, and every press becomes a message.
+///
+/// The look, the movement and their numbers are those of the version in Rust, which took much of
+/// them from BoltTorrent 2.4.1, Copyright 2026 Piwqust, Apache-2.0.
+namespace berth.view
+
+/// Nothing takes longer than a fifth of a second.
+pub const TOGGLE: motion.Token = motion.Token {
+    enter: motion.Spring { duration: 0.16, bounce: 0.0 }
+    exit: motion.Spring { duration: 0.16, bounce: 0.0 }
+}
+pub const POP: motion.Token = motion.Token {
+    enter: motion.Spring { duration: 0.14, bounce: 0.0 }
+    exit: motion.Spring { duration: 0.10, bounce: 0.0 }
+}
+pub const DIALOG: motion.Token = motion.Token {
+    enter: motion.Spring { duration: 0.19, bounce: 0.0 }
+    exit: motion.Spring { duration: 0.13, bounce: 0.0 }
+}
+
+pub fn font(p: berth.theme.Palette, size: f32, face: u8) -> ui.Font {
+    ui.Font { size_pt: p.u(size), face, explicit_face: true, tabular_digits: true }
+}
+
+/// Words on one line.
+pub fn say(
+    mut v: ui.View<berth.app.Msg>,
+    key: str,
+    text: str,
+    p: berth.theme.Palette,
+    size: f32,
+    face: u8,
+    ink: ui.Color,
+) {
+    v.text(key, text, v.style(ui.Style { font: font(p, size, face), color: .Some(ink) }))
+}
+
+/// Words that are cut where their room ends.
+pub fn cut(
+    mut v: ui.View<berth.app.Msg>, key: str, text: str, w: ui.Sizing, p: berth.theme.Palette,
+    size: f32, face: u8, ink: ui.Color,
+) {
+    v.text_box(key, text, w, .Fixed { pt: p.u(std.f32.ceil(size * 1.36)) }, v.style(ui.Style {
+        font: font(p, size, face), color: .Some(ink)
+    }))
+}
+
+pub fn fixed(pt: f32) -> ui.Sizing { ui.Sizing.Fixed { pt } }
+
+/// The room that is left.
+pub fn air(mut v: ui.View<berth.app.Msg>, key: str) { v.spacer(key, .Fill, fixed(0.0)) }
+
+pub fn icon(
+    mut v: ui.View<berth.app.Msg>, key: str, name: str, size: f32, ink: ui.Color,
+    p: berth.theme.Palette,
+) {
+    let s = p.u(size)
+    let at: u64 = 0
+    for i in 0..berth.icons.NAMES.len() { if berth.icons.NAMES[i] == name { at = i } }
+    let k = s / 24.0
+    let st = ui.canvas.StrokeStyle { width: 2.0 * k, ink, caps: ui.CAP_ROUND }
+    v.canvas(key, ui.Size { w: s, h: s }) { mut c, _t =>
+        for i in berth.icons.STARTS[at]..berth.icons.STARTS[at + 1] {
+            let q = i * 6
+            c.quad_bezier(
+                ui.canvas.Pt.new(berth.icons.STROKES[q] * k, berth.icons.STROKES[q + 1] * k),
+                ui.canvas.Pt.new(berth.icons.STROKES[q + 2] * k, berth.icons.STROKES[q + 3] * k),
+                ui.canvas.Pt.new(
+                    berth.icons.STROKES[q + 4] * k, berth.icons.STROKES[q + 5] * k,
+                ), st)
+        }
+    }
+    v.decorative()
+}
+
+/// A key, as it is written on the keyboard.
+pub fn key(mut v: ui.View<berth.app.Msg>, id: str, text: str, p: berth.theme.Palette) {
+    v.row(id, ui.Box {
+        w: .Hug
+        h: fixed(p.u(19.0))
+        align: .Center
+        style: v.style(ui.Style {
+            pad: ui.Insets.xy(p.u(6.0), 0.0), radius: 5.0, border_w: 1.0, border: .Some(p.line)
+        })
+    }) { mut v =>
+        say(mut v, "k", text, p, 11.5, berth.theme.MEDIUM, p.soft)
+    }
+}
+
+/// A container's little box in the lists: solid, half there or an outline.
+pub fn glyph(
+    mut v: ui.View<berth.app.Msg>, key: str, state: berth.podman.State, colour: ui.Color,
+    p: berth.theme.Palette,
+) {
+    let st = match state {
+        .Running => ui.Style { bg: .Some(colour), radius: 2.0 }
+        .Paused => ui.Style { bg: .Some(colour.with_alpha(0.5)), radius: 2.0 }
+        .Moving => ui.Style {
+            bg: .Some(colour.with_alpha(0.3)), border_w: 1.0, border: .Some(colour), radius: 2.0
+        }
+        .Stopped => ui.Style { border_w: 1.0, border: .Some(p.ghost), radius: 2.0 }
+    }
+    v.rect(key, ui.Box { style: v.style(st), w: fixed(p.u(15.0)), h: fixed(p.u(9.0)) })
+    v.decorative()
+}
+
+/// One of several side by side: a computer, or a choice in the settings. Its ground comes and
+/// goes softly, and so do its words.
+pub fn segment(
+    mut v: ui.View<berth.app.Msg>, i: u64, sign: str, text: str, on: bool, lost: bool,
+    p: berth.theme.Palette, move msg: berth.app.Msg,
+) {
+    let t = v.spring("on$i", if on { 1.0 } else { 0.0 }, TOGGLE)
+    let ink = berth.theme.mix(p.btnt, p.soft, t)
+    let ground = v.style(ui.Style {
+        bg: .Some(p.btn.with_alpha(t)), radius: 7.0, pad: ui.Insets.xy(p.u(11.0), 0.0)
+    })
+    v.row_at("segment", i, ui.Box {
+        w: .Hug, h: fixed(p.u(26.0)), align: .Center, gap: p.u(7.0), style: ground
+    }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(text)
+        if !sign.is_empty() { icon(mut v, "sign", sign, 17.0, ink, p) }
+        let st = v.style(ui.Style {
+            font: font(p, 13.5, berth.theme.MEDIUM)
+            color: .Some(ink)
+            hover_color: if on { .None } else { .Some(p.ink) }
+            inherit_hover: true
+        })
+        v.text("text", text, st)
+        if lost {
+            v.rect("lost", ui.Box {
+                style: v.style(ui.Style { bg: .Some(p.warn), radius: 4.0 })
+                w: fixed(p.u(7.0))
+                h: fixed(p.u(7.0))
+            })
+        }
+    }
+}
+
+/// A list of ours: only the rows on screen are drawn, and the wheel tells the app.
+pub fn rows(
+    mut v: ui.View<berth.app.Msg>, key: str, which: berth.app.List, h: ui.Sizing, at: ui.ListAt,
+    body: |mut ui.View<berth.app.Msg>, u64| -> (),
+) {
+    v.col(key, ui.Box { h, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.list("rows", ui.Box { h: .Fill }, at) { mut v =>
+            for i in at.first..at.end { body(mut v, i) }
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Wheel { dy, .. } if !e.mods.shift => .Send(berth.app.Msg.Wheel { list: which, dy })
+            .Wheel { dx, dy, .. } if which is .Logs => .Send(berth.app.Msg.Aside {
+                by: if dx + dy > 0.0 { 4 } else { -4 }
+            })
+            _ => .Pass
+        }
+    }
+}
+
+// ---- the bar ------------------------------------------------------------------------------------
+
+/// A rectangle of a small picture that is drawn `k` times its size.
+pub fn mark_at(
+    k: f32, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: ui.Color,
+) -> ui.PaintRect {
+    ui.PaintRect { at: ui.Rect.new(x * k, y * k, w * k, h * k), fill, radius }
+}
+
+/// The mark: four boxes on a quay, in the colours of projects.
+priv fn mark(mut v: ui.View<berth.app.Msg>, p: berth.theme.Palette) {
+    let s = p.u(24.0) / 24.0
+    v.row("mark", ui.Box { w: fixed(24.0 * s), h: fixed(17.0 * s) }) { mut v =>
+        let _ = v.paint_rect(mark_at(s, 0.0, 0.0, 7.0, 5.0, s, berth.theme.hex(0xc47a12u32)))
+        let _ = v.paint_rect(mark_at(s, 8.5, 0.0, 7.0, 5.0, s, berth.theme.hex(0x1f8069u32)))
+        let _ = v.paint_rect(mark_at(s, 0.0, 6.5, 15.5, 5.0, s, berth.theme.hex(0x2468b4u32)))
+        let _ = v.paint_rect(mark_at(s, 17.0, 6.5, 7.0, 5.0, s, berth.theme.hex(0x8b4c94u32)))
+        let _ = v.paint_rect(mark_at(s, 0.0, 13.5, 24.0, 2.0, s, p.ink))
+    }
+}
+
+priv fn bar(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    v.row("bar", ui.Box {
+        h: fixed(p.u(berth.app.BAR))
+        align: .Center
+        gap: p.u(22.0)
+        pad: ui.Insets { left: p.u(20.0), right: p.u(12.0), top: 0.0, bottom: 0.0 }
+    }) { mut v =>
+        v.row("name", ui.Box { w: .Hug, align: .Center, gap: p.u(9.0) }) { mut v =>
+            mark(mut v, p)
+            say(mut v, "berth", "berth", p, 18.0, berth.theme.WIDE, p.ink)
+        }
+        v.row("computers", ui.Box {
+            w: .Hug
+            gap: p.u(2.0)
+            style: v.style(ui.Style {
+                bg: .Some(p.line), radius: 9.0, pad: ui.Insets.all(p.u(3.0))
+            })
+        }) { mut v =>
+            for i in 0..s.sites.len() {
+                let lost = s.sites[i].feed.link is .Lost { .. }
+                segment(
+                    mut v,
+                    i,
+                    if s.sites[i].here() { "laptop" } else { "tower" },
+                    s.sites[i].name(),
+                    i == s.at,
+                    lost,
+                    p,
+                    .Site { i },
+                )
+            }
+        }
+        air(mut v, "air")
+        v.row("find", ui.Box {
+            w: fixed(p.u(330.0))
+            h: fixed(p.u(32.0))
+            align: .Center
+            gap: p.u(9.0)
+            style: v.style(ui.Style {
+                bg: .Some(p.panel)
+                hover_bg: .Some(p.raise)
+                radius: 8.0
+                pad: ui.Insets.xy(p.u(10.0), 0.0)
+            })
+        }) { mut v =>
+            v.on_click(berth.app.Msg.Find)
+            v.describe_click_label("Find anything, or run a command")
+            icon(mut v, "sign", "search", 17.0, p.faint, p)
+            cut(
+                mut v, "words", "Find anything, or run a command", .Fill, p, 13.5,
+                berth.theme.REGULAR, p.faint,
+            )
+            key(mut v, "key", "Ctrl P", p)
+        }
+        v.row("settings", ui.Box {
+            w: fixed(p.u(32.0))
+            h: fixed(p.u(32.0))
+            align: .Center
+            justify: .Center
+            style: v.style(ui.Style { hover_bg: .Some(p.sel), radius: 8.0 })
+        }) { mut v =>
+            v.on_click(berth.app.Msg.Settings)
+            v.describe_click_label("Settings")
+            icon(mut v, "sign", "settings", 19.0, p.soft, p)
+        }
+    }
+}
+
+// ---- the deck -----------------------------------------------------------------------------------
+
+/// The quay stands so far under the deck's upper edge.
+const QUAY: f32 = 161.0
+const GAP: f32 = 3.0
+const RIB: f32 = 6.0
+
+/// A rectangle with round corners only where neither of the two sides that meet there is joined
+/// to a neighbour.
+priv fn slab(
+    mut v: ui.View<berth.app.Msg>, x: f32, y: f32, w: f32, h: f32, l: bool, r: bool, t: bool,
+    b: bool, c: ui.Color,
+) {
+    if l && r || t && b {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: c })
+        return
+    }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: c, radius: 3.0 })
+    if l { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 3.0, h), fill: c }) }
+    if r { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + w - 3.0, y, 3.0, h), fill: c }) }
+    if t { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, 3.0), fill: c }) }
+    if b { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + h - 3.0, w, 3.0), fill: c }) }
+}
+
+/// The room an edge takes: none towards a box of the same container.
+priv fn edge(joined: bool) -> f32 { if joined { 0.0 } else { 1.0 } }
+
+priv fn settle_curve(t: f32) -> f32 {
+    // Close to the version in Rust's cubic-bezier(0.32, 0.72, 0, 1): a quick start that settles.
+    let u = 1.0 - std.num.clamp(t, 0.0, 1.0)
+    1.0 - u * u * u * u
+}
+
+/// Draws a stack on the open node, its lower left corner at 0, `base`.
+priv fn stack(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, st: berth.deck.Stack, wide: f32, base: f32,
+    colour: ui.Color,
+) {
+    let p = s.pal
+    let site = s.at
+    let q = st.of
+    let (w, h) = (wide * p.k, berth.deck.HIGH * p.k)
+    let chosen = s.pane is .Boxes && s.sites[site].project == s.sites[site].projects[q].name
+    let nth = [0u64 for _ in s.sites[site].projects[q].boxes]
+    for i in 0..st.cells.len() {
+        let who = st.cells[i]
+        let (col, row) = ((i / berth.deck.ROWS).to_i64(), (i % berth.deck.ROWS).to_i64())
+        let n = nth[who]
+        nth[who] = n + 1
+        let me = who.to_i64()
+        let (jl, jr, jb, jt) = (
+            st.at(col - 1, row) == me,
+            st.at(col + 1, row) == me,
+            st.at(col, row - 1) == me,
+            st.at(col, row + 1) == me,
+        )
+        let state = s.sites[site].projects[q].boxes[who].state
+        let shown: f32 = 1.0
+        if s.falling > v.now_ns && s.prefs.motion
+            && s.sites[site].use_at(s.sites[site].projects[q].boxes[who].id) is .Some(u) {
+            let down = s.sites[site].uses[u].down.get(n) ?? 0
+            let gone = if v.now_ns > down { v.now_ns - down } else { 0 }
+            shown = settle_curve(gone.to_f32() / 150000000.0)
+        }
+        // On whole points, or straight and round parts would end on different pixels.
+        let x = std.f32.round(col.to_f32() * w + (if jl { 0.0 } else { 1.0 }))
+        let y = std.f32.round(base - (row + 1).to_f32() * h + (if jt { 0.0 } else { 1.0 }))
+        let bw = std.f32.round((col + 1).to_f32() * w - (if jr { 0.0 } else { GAP - 1.0 })) - x
+        let bh = std.f32.round(base - row.to_f32() * h - (if jb { 0.0 } else { GAP - 1.0 })) - y
+        y -= 26.0 * (1.0 - shown)
+        if state is .Stopped {
+            slab(mut v, x, y, bw, bh, jl, jr, jt, jb, p.ghost)
+            slab(
+                mut v, x + edge(jl), y + edge(jt), bw - edge(jl) - edge(jr),
+                bh - edge(jt) - edge(jb), jl, jr, jt, jb, p.panel,
+            )
+            continue
+        }
+        if state is .Moving || !s.sites[site].known(s.sites[site].projects[q].boxes[who].id) {
+            // On its way: a pale box with an edge until it stands.
+            slab(mut v, x, y, bw, bh, jl, jr, jt, jb, colour.with_alpha(shown))
+            slab(
+                mut v, x + edge(jl), y + edge(jt), bw - edge(jl) - edge(jr),
+                bh - edge(jt) - edge(jb), jl, jr, jt, jb,
+                berth.theme.mix(colour, p.ground, 0.35).with_alpha(shown),
+            )
+            continue
+        }
+        let c = if chosen && s.sites[site].row == s.sites[site].projects[q].boxes[who].id {
+            berth.theme.mix(colour, ui.Color.srgb(255u8, 255u8, 255u8, 1.0), 0.80)
+        } else {
+            colour
+        }
+        if state is .Paused { c = berth.theme.mix(c, p.ground, 0.55) }
+        slab(mut v, x, y, bw, bh, jl, jr, jt, jb, c.with_alpha(shown))
+        let rx = col.to_f32() * w + RIB * p.k
+        while rx < x + bw - 1.5 {
+            if rx > x + 1.5 {
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(std.f32.round(rx), y + 1.0, 1.0, bh - 2.0)
+                    fill: ui.Color.srgb(0u8, 0u8, 0u8, 0.13 * shown)
+                })
+            }
+            rx += RIB * p.k
+        }
+        // Light on the upper edge and shade under it: one box stands on another.
+        let from = x + (if jl { 0.0 } else { 2.0 })
+        let along = bw - (if jl { 0.0 } else { 2.0 }) - (if jr { 0.0 } else { 2.0 })
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(from, y + bh - 1.0, along, 1.0)
+            fill: ui.Color.srgb(0u8, 0u8, 0u8, 0.24 * shown)
+        })
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(from, y, along, 1.0)
+            fill: ui.Color.srgb(255u8, 255u8, 255u8, 0.16 * shown)
+        })
+    }
+    let letters = font(p, 12.0, berth.theme.SEMIBOLD)
+    let high = 17.0 * p.k
+    for who in 0..s.sites[site].projects[q].boxes.len() {
+        let .Some(at) = st.sign(who) else { continue }
+        let state = s.sites[site].projects[q].boxes[who].state
+        let up = state is .Running && s.sites[site].known(s.sites[site].projects[q].boxes[who].id)
+        if !up && !(state is .Stopped) { continue }
+        let name = s.sites[site].projects[q].shorts[who].clone()
+        let long = v.measure_text(name, letters)
+        if long + 14.0 > at.2.to_f32() * w { continue }
+        let (x, y) = (at.0.to_f32() * w + 8.0, base - (at.1 + 1).to_f32() * h + 4.0 * p.k)
+        if up {
+            // The ribs stop where the name stands, as paint does on a real one.
+            let c = if chosen && s.sites[site].row == s.sites[site].projects[q].boxes[who].id {
+                berth.theme.mix(colour, ui.Color.srgb(255u8, 255u8, 255u8, 1.0), 0.80)
+            } else {
+                colour
+            }
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(x - 4.0, y, long + 8.0, high), fill: c
+            })
+        }
+        let _ = v.paint_text(name, ui.PaintText {
+            at: ui.Rect.new(x, y + 1.0 * p.k, long + 4.0, high)
+            color: if up { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) } else { p.soft }
+            font: letters
+        })
+    }
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(0.0, base + 2.0, st.wide * p.k, 2.0)
+        fill: if s.sites[site].projects[q].live() { colour } else { p.ghost }
+        radius: 1.0
+    })
+}
+
+/// What is written over a project's stack or at the right of its row.
+priv fn takes(live: bool, used: u64) -> str {
+    if !live { "stopped" } else if used == 0 { "" } else { berth.words.memory(used) }
+}
+
+pub fn piles(s: berth.app.App) -> Vec<berth.deck.Pile> {
+    let site = s.at
+    let out: Vec<berth.deck.Pile> = []
+    for q in s.sites[site].projects {
+        let over = berth.words.letters(q.name).to_f32() * 8.2 + 60.0
+        out.push(berth.deck.Pile {
+            live: q.live()
+            bytes: [
+                if s.sites[site].use_at(c.id) is .Some(i) { s.sites[site].uses[i].boxed } else { 0 }
+                for c in q.boxes
+            ]
+            words: std.num.max(over, if q.live() { 100.0 } else { 60.0 })
+        })
+    }
+    out
+}
+
+priv fn deck(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    let site = s.at
+    // The figures at the right end, and the air before them.
+    let plan = berth.deck.plan(piles(s), v.vp().w / p.k - 230.0, s.prefs.unit)
+    // While boxes come down every picture is a new one.
+    let _ = v.spring("falling", (s.falling % 1000000).to_f32(), DIALOG)
+    v.row("deck", ui.Box {
+        h: fixed(p.u(berth.app.DECK)), pad: ui.Insets.xy(p.u(20.0), 0.0)
+    }) { mut v =>
+        v.row("stacks", ui.Box { w: .Fill, h: .Fill, gap: std.f32.round(26.0 * p.k) }) { mut v =>
+            for st in plan.stacks {
+                let q = s.sites[site].projects[st.of]
+                let colour = p.project(s.colour(q.name))
+                let (up, n) = (q.up(), q.boxes.len())
+                let last: u64 = 0
+                for c in q.boxes {
+                    if s.sites[site].use_at(c.id) is .Some(i) {
+                        last += s.sites[site].uses[i].boxed
+                    }
+                }
+                let under = if !q.live() {
+                    if last == 0 { "" } else { "last used ${berth.words.memory(last)}" }
+                } else if up == n {
+                    "all $n running"
+                } else {
+                    "$up of $n running"
+                }
+                let (wide, base, of) = (plan.wide, p.u(QUAY), st.of)
+                v.col(q.name, ui.Box { w: fixed(std.f32.ceil(st.room * p.k)), h: .Fill }) { mut v =>
+                    stack(s, mut v, st, wide, base, colour)
+                    v.describe_click_label("${q.name}, $under")
+                    v.spacer("top", fixed(0.0), fixed(p.u(4.0)))
+                    v.row("over", ui.Box {
+                        w: .Hug, h: fixed(p.u(20.0)), gap: p.u(8.0), align: .Baseline
+                    }) { mut v =>
+                        say(mut v, "name", q.name, p, 14.0, berth.theme.SEMIBOLD, p.ink)
+                        say(
+                            mut v, "takes", takes(q.live(), s.sites[site].used(q)), p, 13.5,
+                            berth.theme.REGULAR, p.soft,
+                        )
+                    }
+                    v.spacer("boxes", fixed(0.0), fixed(base + p.u(11.0) - p.u(24.0)))
+                    say(
+                        mut v, "under", under, p, 12.5, berth.theme.REGULAR,
+                        if q.live() && up < n { p.soft } else { p.faint },
+                    )
+                }
+                v.on_input { move e =>
+                    match e.kind {
+                        .Down { button, .. } if button is .Left => .Send(berth.app.Msg.Deck {
+                            of, who: st.hit(e.x / p.k, (base - e.y) / p.k, wide)
+                        })
+                        _ => .Pass
+                    }
+                }
+            }
+        }
+        v.col("figures", ui.Box { w: .Hug, h: .Fill, align: .End, gap: p.u(2.0) }) { mut v =>
+            v.spacer("top", fixed(0.0), fixed(p.u(28.0)))
+            let live = false
+            for q in s.sites[site].projects { if q.live() { live = true } }
+            if live {
+                let parts = berth.words.memory(s.sites[site].used_in_all()).split(" ")
+                let last = parts.len() - 1
+                v.row("used", ui.Box { w: .Hug, align: .Baseline, gap: p.u(5.0) }) { mut v =>
+                    say(mut v, "n", parts[last - 1], p, 34.0, berth.theme.CLOSE, p.ink)
+                    say(mut v, "unit", "${parts[last]} used", p, 15.0, berth.theme.MEDIUM, p.soft)
+                }
+                v.spacer("gap", fixed(0.0), fixed(p.u(3.0)))
+            }
+            let room = s.sites[site].room
+            if room.memory > 0 {
+                say(
+                    mut v,
+                    "free",
+                    "${berth.words.tenth(room.free.to_f64() / 1073741824.0)} GB free of ${(room.memory.to_f64() / 1073741824.0 + 0.5).to_u64()}",
+                    p,
+                    13.5,
+                    berth.theme.REGULAR,
+                    p.soft,
+                )
+            }
+            if !s.sites[site].projects.is_empty() {
+                say(
+                    mut v,
+                    "unit",
+                    if plan.unit >= 1024 {
+                        "one box is ${plan.unit / 1024} GB"
+                    } else {
+                        "one box is ${plan.unit} MB"
+                    },
+                    p,
+                    13.5,
+                    berth.theme.REGULAR,
+                    p.soft,
+                )
+            }
+            if plan.out > 0 {
+                say(
+                    mut v, "out", "${plan.out} more in the list", p, 13.5, berth.theme.REGULAR,
+                    p.soft,
+                )
+            }
+        }
+    }
+}
+
+// ---- the projects -------------------------------------------------------------------------------
+
+priv fn side(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    let site = s.at
+    v.col("side", ui.Box {
+        w: fixed(p.u(berth.app.SIDE))
+        h: .Fill
+        style: v.style(ui.Style {
+            bg: .Some(p.panel), radius: 12.0, clip_children: true, pad: ui.Insets.all(p.u(8.0))
+        })
+    }) { mut v =>
+        if s.sites[site].feed.link is .Lost { why } {
+            v.col("lost", ui.Box {
+                gap: p.u(3.0)
+                style: v.style(ui.Style {
+                    bg: .Some(p.sel), radius: 8.0, pad: ui.Insets.all(p.u(12.0))
+                })
+            }) { mut v =>
+                say(mut v, "title", "Not connected", p, 13.5, berth.theme.SEMIBOLD, p.warn)
+                say(mut v, "why", "$why. berth keeps trying.", p, 13.5, berth.theme.REGULAR, p.soft)
+            }
+            v.spacer("under", fixed(0.0), fixed(p.u(8.0)))
+        }
+        let heights = s.side_rows()
+        let n = s.sites[site].projects.len()
+        let at = berth.app.rows_at(heights, s.side_top, s.body() - p.u(16.0))
+        rows(mut v, "projects", .Side, .Fill, at) { mut v, i =>
+            if i < n { project_row(s, mut v, i, heights[i]) } else {
+                v.row_ix(i, ui.Box {
+                    h: fixed(heights[i])
+                    align: if i == n { .End } else { .Center }
+                    pad: ui.Insets {
+                        left: p.u(13.0)
+                        right: p.u(13.0)
+                        top: 0.0
+                        bottom: if i == n { p.u(4.0) } else { 0.0 }
+                    }
+                }) { mut v =>
+                    if i == n {
+                        cut(
+                            mut v, "head", "Nothing created yet", .Fill, p, 12.5,
+                            berth.theme.SEMIBOLD, p.soft,
+                        )
+                    } else {
+                        cut(
+                            mut v, "name", s.sites[site].empty[i - n - 1], .Fill, p, 13.5,
+                            berth.theme.REGULAR, p.soft,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn project_row(s: berth.app.App, mut v: ui.View<berth.app.Msg>, i: u64, high: f32) {
+    let p = s.pal
+    let q = s.sites[s.at].projects[i]
+    let on = s.sites[s.at].project == q.name
+    let colour = p.project(s.colour(q.name))
+    let st = v.style(ui.Style {
+        bg: if on { .Some(p.sel) } else { .None }
+        hover_bg: if on { .None } else { .Some(p.hover()) }
+        radius: 8.0
+        // Which list the keys move in.
+        border_w: 1.0
+        border: .Some(if on && s.pane is .Projects { p.ghost } else { ui.Color.clear() })
+        pad: ui.Insets.xy(p.u(12.0), p.u(9.0))
+    })
+    v.col(q.name, ui.Box { h: fixed(high), style: st }) { mut v =>
+        v.on_click(berth.app.Msg.Project { name: q.name.clone() })
+        v.describe_click_label("${q.name}, ${q.up()} of ${q.boxes.len()} running")
+        v.row("top", ui.Box { gap: p.u(8.0), align: .Center }) { mut v =>
+            cut(mut v, "name", q.name, .Fill, p, 15.0, berth.theme.SEMIBOLD, p.ink)
+            say(
+                mut v, "takes", takes(q.live(), s.sites[s.at].used(q)), p, 13.5,
+                berth.theme.REGULAR, p.soft,
+            )
+        }
+        cut(mut v, "about", q.about, .Fill, p, 12.5, berth.theme.REGULAR, p.faint)
+        v.spacer("gap", fixed(0.0), fixed(p.u(2.0)))
+        let along = ((berth.app.SIDE - 42.0 + 3.0) / 18.0).to_u64()
+        for r in 0..(q.boxes.len() + along - 1) / along {
+            v.row_at("boxes", r, ui.Box { h: fixed(p.u(12.0)), gap: p.u(3.0) }) { mut v =>
+                for j in r * along..std.num.min((r + 1) * along, q.boxes.len()) {
+                    glyph(mut v, q.boxes[j].id, q.boxes[j].state, colour, p)
+                }
+            }
+        }
+    }
+}
+
+// ---- the whole ----------------------------------------------------------------------------------
+
+/// The keys that work everywhere.
+pub fn everywhere(mut v: ui.View<berth.app.Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Char { ch: 'q' }, ctrl, berth.app.Msg.Quit)
+    v.key(.Char { ch: 'p' }, ctrl, berth.app.Msg.Find)
+    v.key(.Char { ch: ',' }, ctrl, berth.app.Msg.Settings)
+    v.key(.Escape, ui.Mods {}, berth.app.Msg.Back)
+}
+
+pub fn draw(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    v.stack("berth", ui.Box {
+        h: .Fill, style: v.style(ui.Style { bg: .Some(p.ground), color: .Some(p.ink) })
+    }) { mut v =>
+        everywhere(mut v)
+        let none = ui.Mods {}
+        for (c, m) in [
+            (106u32, berth.app.Msg.Down), (107u32, berth.app.Msg.Up), (104u32, berth.app.Msg.Left),
+            (108u32, berth.app.Msg.Right), (103u32, berth.app.Msg.G),
+            (47u32, berth.app.Msg.SearchLogs), (109u32, berth.app.Msg.NextSite),
+            (111u32, berth.app.Msg.OpenOne)
+        ] {
+            v.key(.Char { ch: c }, none, m.clone())
+        }
+        for (k, m) in [
+            (ui.KeyIn.Down, berth.app.Msg.Down), (ui.KeyIn.Up, berth.app.Msg.Up),
+            (ui.KeyIn.Left, berth.app.Msg.Left), (ui.KeyIn.Right, berth.app.Msg.Right),
+            (ui.KeyIn.Home, berth.app.Msg.First), (ui.KeyIn.End, berth.app.Msg.Last),
+            (ui.KeyIn.Enter, berth.app.Msg.Enter)
+        ] {
+            v.key(k, none, m.clone())
+        }
+        v.key(.Char { ch: 'g' }, ui.Mods { shift: true }, berth.app.Msg.Last)
+        v.key(.Char { ch: 'h' }, ui.Mods { shift: true }, berth.app.Msg.Aside { by: -20 })
+        v.key(.Char { ch: 'l' }, ui.Mods { shift: true }, berth.app.Msg.Aside { by: 20 })
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            bar(s, mut v)
+            deck(s, mut v)
+            v.row("body", ui.Box {
+                h: .Fill
+                gap: p.u(12.0)
+                pad: ui.Insets { left: p.u(20.0), right: p.u(20.0), top: 0.0, bottom: p.u(20.0) }
+            }) { mut v =>
+                side(s, mut v)
+                berth.page.project(s, mut v)
+            }
+        }
+        let set = v.spring("settings", if s.settings { 1.0 } else { 0.0 }, DIALOG)
+        if set > 0.004 { berth.sheet.settings(s, mut v, set) }
+        let find = v.spring("finder", if s.finder { 1.0 } else { 0.0 }, POP)
+        if find > 0.004 { berth.sheet.finder(s, mut v, find) }
+    }
+}
+
+/// How opaque a card is when it is `t` of the way in. What lies under a ground that is half there
+/// shows through it, so it is nearly whole (0.95) at 0.4 already, and until there on the way out.
+pub fn lead(t: f32) -> f32 {
+    let left = 1.0 - std.num.clamp(t, 0.0, 1.0)
+    let cube = left * left * left
+    1.0 - cube * cube
+}
+
+/// A box to write in, without a frame of its own.
+pub fn field(
+    mut v: ui.View<berth.app.Msg>, key: str, hint: str, f: ui.TextField, size: f32,
+    p: berth.theme.Palette, send: |move ui.FieldChange| -> berth.app.Msg,
+) {
+    let st = v.style(ui.Style {
+        font: font(p, size, berth.theme.REGULAR)
+        bg: .Some(ui.Color.clear())
+        border: .Some(ui.Color.clear())
+        color: .Some(if f.value.is_empty() { p.faint } else { p.ink })
+        caret_ink: .Some(p.ink)
+        pad: ui.Insets.xy(p.u(6.0), 0.0)
+    })
+    v.text_field(key, hint, f, ui.FieldSpec {
+        w: .Fill
+        h: fixed(p.u(size * 2.0))
+        font: .Some(font(p, size, berth.theme.REGULAR))
+        style: st
+    }) { move change =>
+        send(move change)
+    }
+}

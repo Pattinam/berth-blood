@@ -1,0 +1,36 @@
+namespace berth.prefs_tests
+
+test "choices come back as they were kept" {
+    let p = berth.prefs.Prefs {
+        mode: .Dark
+        text: 110
+        motion: false
+        rows: .Compact
+        computers: [berth.prefs.Computer { ssh: "attic", connect: false }]
+    }
+    let (q, wrong) = berth.prefs.read(berth.prefs.write(p))
+    assert q == p && wrong == ""
+    assert berth.prefs.read("").0 == berth.prefs.Prefs.new()
+}
+
+test "a file edited by hand cannot do harm" {
+    let (p, _) = berth.prefs.read(
+        "text = 9000\nevery = 0\n[[computers]]\nssh = \"-oProxyCommand=x\"\n[[computers]]\nssh = \"me@nas.lan\""
+    )
+    assert p.text == 150 && p.every == 1
+    assert p.computers == [berth.prefs.Computer { ssh: "me@nas.lan" }]
+    assert !berth.prefs.valid_host("a b") && !berth.prefs.valid_host("a;b")
+        && !berth.prefs.valid_host("")
+    assert berth.prefs.read("text = = 3").1 != ""
+}
+
+test "what the version in Rust has seen can be read" {
+    let s = std.json.decode<berth.prefs.Seen>(
+        r#"{"colours":{"bakery":3},"memory":{"":{"web":12}},"project":{},"computer":"attic","window":[1280.0,820.0,false]}"#
+    )?
+    assert s.colours.get("bakery")? == 3u8 && s.computer == "attic"
+        && s.memory.get("")?.get("web")? == 12
+    assert s.size() == (1280.0, 820.0) && berth.prefs.Seen.new().size() == (1280.0, 820.0)
+    assert std.json.encode(s).contains("\"window\":[1280.0,820.0,false]")
+    let _ = std.json.decode<berth.prefs.Seen>("{}")?
+}

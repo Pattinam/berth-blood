@@ -1,0 +1,349 @@
+/// Colours, letters and sizes. berth's own two themes, and those of BoltTorrent 2.4.1
+/// (`theme.rs`, Copyright 2026 Piwqust, Apache-2.0), whose colours were put into
+/// the places that berth has.
+namespace berth.theme
+
+pub const REGULAR: u8 = ui.FACE_USER
+pub const MEDIUM: u8 = ui.FACE_USER + 1u8
+pub const SEMIBOLD: u8 = ui.FACE_USER + 2u8
+pub const BOLD: u8 = ui.FACE_USER + 3u8
+pub const WIDE: u8 = ui.FACE_USER + 4u8
+pub const CLOSE: u8 = ui.FACE_USER + 5u8
+pub const MONO: u8 = ui.FACE_USER + 6u8
+
+/// The files of the letters, in the order of the numbers above.
+pub const FILES: [str; 7] = [
+    "Archivo-Regular.ttf", "Archivo-Medium.ttf", "Archivo-SemiBold.ttf", "Archivo-Bold.ttf",
+    "ArchivoWide-Bold.ttf", "ArchivoClose-Bold.ttf", "CommitMono_400_Regular.otf",
+]
+
+/// The colours a theme is made of, 0xRRGGBB.
+pub struct Preset {
+    pub key: str
+    pub name: str
+    pub dark: bool
+    pub ground: u32
+    pub panel: u32
+    pub raise: u32
+    pub ink: u32
+    pub soft: u32
+    pub faint: u32
+    pub line: u32
+    pub hair: u32
+    pub sel: u32
+    /// The accent: what is chosen or can be pressed first, and the ink on it.
+    pub btn: u32
+    pub btnt: u32
+    pub warn: u32
+    pub ok: u32
+    pub ghost: u32
+}
+
+/// Dark ones first.
+pub const PRESETS: [Preset; 12] = [
+    Preset {
+        key: "berth-dark"
+        name: "Berth"
+        dark: true
+        ground: 0x0d1417u32
+        panel: 0x141d21u32
+        raise: 0x1c272cu32
+        ink: 0xe9f0f2u32
+        soft: 0xa3b3b9u32
+        faint: 0x84959bu32
+        line: 0x26343au32
+        hair: 0x1f2b30u32
+        sel: 0x212e34u32
+        btn: 0xe9f0f2u32
+        btnt: 0x10181bu32
+        warn: 0xf0a066u32
+        ok: 0x6cc795u32
+        ghost: 0x43555cu32
+    },
+    Preset {
+        key: "night"
+        name: "Night"
+        dark: true
+        ground: 0x0a0a0bu32
+        panel: 0x131315u32
+        raise: 0x1f1f23u32
+        ink: 0xf2f2f3u32
+        soft: 0x9a9aa1u32
+        faint: 0x828289u32
+        line: 0x2b2b2eu32
+        hair: 0x1f1f21u32
+        sel: 0x242427u32
+        btn: 0xe4f21au32
+        btnt: 0x151600u32
+        warn: 0xffb224u32
+        ok: 0x5fd08au32
+        ghost: 0x4c4c53u32
+    },
+    Preset {
+        key: "graphite"
+        name: "Graphite"
+        dark: true
+        ground: 0x1b1c1fu32
+        panel: 0x222327u32
+        raise: 0x2c2d32u32
+        ink: 0xececeeu32
+        soft: 0xa6a7aeu32
+        faint: 0x909198u32
+        line: 0x3a3b40u32
+        hair: 0x2e2f34u32
+        sel: 0x303136u32
+        btn: 0x6ee7b7u32
+        btnt: 0x05201au32
+        warn: 0xffbd59u32
+        ok: 0x6ee7b7u32
+        ghost: 0x5b5c64u32
+    },
+    Preset {
+        key: "midnight"
+        name: "Midnight"
+        dark: true
+        ground: 0x090d17u32
+        panel: 0x0f1522u32
+        raise: 0x182033u32
+        ink: 0xe8edf7u32
+        soft: 0x97a2bau32
+        faint: 0x7f899fu32
+        line: 0x263049u32
+        hair: 0x1a2235u32
+        sel: 0x1b263cu32
+        btn: 0x7dd3fcu32
+        btnt: 0x041420u32
+        warn: 0xfbbf5au32
+        ok: 0x6cd6a0u32
+        ghost: 0x43506bu32
+    },
+    Preset {
+        key: "contrast"
+        name: "Contrast"
+        dark: true
+        ground: 0x000000u32
+        panel: 0x0a0a0au32
+        raise: 0x1a1a1au32
+        ink: 0xffffffu32
+        soft: 0xd9d9deu32
+        faint: 0xb0b0b8u32
+        line: 0x6a6a6au32
+        hair: 0x4d4d4du32
+        sel: 0x2e2c00u32
+        btn: 0xfff200u32
+        btnt: 0x000000u32
+        warn: 0xffb020u32
+        ok: 0x6bff9du32
+        ghost: 0x8c8c94u32
+    },
+    Preset {
+        key: "oled"
+        name: "Black"
+        dark: true
+        ground: 0x000000u32
+        panel: 0x0c0c0du32
+        raise: 0x161618u32
+        ink: 0xf2f2f3u32
+        soft: 0xa1a1aau32
+        faint: 0x7e7e87u32
+        line: 0x2a2a2du32
+        hair: 0x1a1a1cu32
+        sel: 0x1b1b1fu32
+        btn: 0x7aa5ffu32
+        btnt: 0x04101fu32
+        warn: 0xfbbf24u32
+        ok: 0x3ecf8eu32
+        ghost: 0x4a4a52u32
+    },
+    Preset {
+        key: "berth-light"
+        name: "Berth"
+        dark: false
+        ground: 0xe4e9ebu32
+        panel: 0xf6f8f9u32
+        raise: 0xffffffu32
+        ink: 0x132024u32
+        soft: 0x4c5c62u32
+        faint: 0x607077u32
+        line: 0xd3daddu32
+        hair: 0xe2e7e9u32
+        sel: 0xdfe6e9u32
+        btn: 0x132024u32
+        btnt: 0xf6f8f9u32
+        warn: 0xa34a12u32
+        ok: 0x1f7a4du32
+        ghost: 0xa9b6bbu32
+    },
+    Preset {
+        key: "paper"
+        name: "Paper"
+        dark: false
+        ground: 0xeeede8u32
+        panel: 0xf7f6f2u32
+        raise: 0xffffffu32
+        ink: 0x141414u32
+        soft: 0x5a5955u32
+        faint: 0x6c6a64u32
+        line: 0xdad8d2u32
+        hair: 0xe5e4dfu32
+        sel: 0xe7e5dfu32
+        btn: 0x141414u32
+        btnt: 0xe8f53au32
+        warn: 0x9a5300u32
+        ok: 0x2c7434u32
+        ghost: 0xb3b0a6u32
+    },
+    Preset {
+        key: "sand"
+        name: "Sand"
+        dark: false
+        ground: 0xece3d4u32
+        panel: 0xf5efe5u32
+        raise: 0xfffbf5u32
+        ink: 0x2a2118u32
+        soft: 0x5f5244u32
+        faint: 0x6f6256u32
+        line: 0xdccfbcu32
+        hair: 0xe8dfd1u32
+        sel: 0xe6dccbu32
+        btn: 0x0e7065u32
+        btnt: 0xf2fffcu32
+        warn: 0x8f5300u32
+        ok: 0x0e7065u32
+        ghost: 0xb9a992u32
+    },
+    Preset {
+        key: "chalk"
+        name: "Chalk"
+        dark: false
+        ground: 0xeef0f3u32
+        panel: 0xf7f8fau32
+        raise: 0xffffffu32
+        ink: 0x161a22u32
+        soft: 0x535b6au32
+        faint: 0x656c7au32
+        line: 0xd9dde4u32
+        hair: 0xe6e8edu32
+        sel: 0xe5e8eeu32
+        btn: 0x3f47d4u32
+        btnt: 0xffffffu32
+        warn: 0x945500u32
+        ok: 0x24794au32
+        ghost: 0xaab1beu32
+    },
+    Preset {
+        key: "frost"
+        name: "Frost"
+        dark: false
+        ground: 0xe9edf2u32
+        panel: 0xf8f9fbu32
+        raise: 0xffffffu32
+        ink: 0x2e3440u32
+        soft: 0x4c566au32
+        faint: 0x616a7cu32
+        line: 0xd8dde6u32
+        hair: 0xe5e9efu32
+        sel: 0xdfe7f1u32
+        btn: 0x3b6ea5u32
+        btnt: 0xffffffu32
+        warn: 0x8c6100u32
+        ok: 0x4a7437u32
+        ghost: 0xa6afbfu32
+    },
+    Preset {
+        key: "parchment"
+        name: "Parchment"
+        dark: false
+        ground: 0xf5eedbu32
+        panel: 0xfdf6e3u32
+        raise: 0xfffcf3u32
+        ink: 0x2f3d43u32
+        soft: 0x4a5c63u32
+        faint: 0x5e6c70u32
+        line: 0xe0d7bdu32
+        hair: 0xece4cdu32
+        sel: 0xeee6cfu32
+        btn: 0x1f6fb0u32
+        btnt: 0xffffffu32
+        warn: 0x896300u32
+        ok: 0x597200u32
+        ghost: 0xb5ad95u32
+    },
+]
+
+/// The colours projects get, in this order. Orange-red is kept for warnings.
+pub const PROJECTS: [u32; 8] = [
+    0x2468b4u32, 0xc47a12u32, 0x1f8069u32, 0x8b4c94u32, 0x6d8420u32, 0x2a8aa0u32, 0xad4f7cu32,
+    0x5e5cb0u32
+]
+
+@derive(Copy)
+pub struct Palette {
+    pub dark: bool
+    pub ground: ui.Color
+    pub panel: ui.Color
+    pub raise: ui.Color
+    pub ink: ui.Color
+    pub soft: ui.Color
+    pub faint: ui.Color
+    pub line: ui.Color
+    pub hair: ui.Color
+    pub sel: ui.Color
+    pub btn: ui.Color
+    pub btnt: ui.Color
+    pub warn: ui.Color
+    pub ok: ui.Color
+    pub ghost: ui.Color
+    /// The dim layer under a dialog.
+    pub smoke: ui.Color
+    /// Letters and distances are so many times their usual size.
+    pub k: f32 = 1.0
+}
+
+pub fn hex(v: u32) -> ui.Color { ui.Color.from_rgb(v, 1.0) }
+
+/// `p` of `a` in `b`.
+pub fn mix(a: ui.Color, b: ui.Color, p: f32) -> ui.Color { b.mix_srgb(a, p) }
+
+pub fn Palette.of(i: u64, k: f32) -> Palette {
+    let t = PRESETS[i]
+    Palette {
+        dark: t.dark
+        ground: hex(t.ground)
+        panel: hex(t.panel)
+        raise: hex(t.raise)
+        ink: hex(t.ink)
+        soft: hex(t.soft)
+        faint: hex(t.faint)
+        line: hex(t.line)
+        hair: hex(t.hair)
+        sel: hex(t.sel)
+        btn: hex(t.btn)
+        btnt: hex(t.btnt)
+        warn: hex(t.warn)
+        ok: hex(t.ok)
+        ghost: hex(t.ghost)
+        smoke: ui.Color.from_rgb(0u32, if t.dark { 0.55 } else { 0.28 })
+        k
+    }
+}
+
+/// So many points at the usual text size, and more or less with the user's.
+pub fn Palette.u(p: Palette, v: f32) -> f32 { std.f32.round(v * p.k * 2.0) / 2.0 }
+
+/// Under the pointer.
+pub fn Palette.hover(p: Palette) -> ui.Color { p.sel.with_alpha(0.55) }
+
+/// A project's boxes.
+pub fn Palette.project(_p: Palette, n: u8) -> ui.Color { hex(PROJECTS[n.to_u64() % 8]) }
+
+/// The same as a thin line, which has to be seen on the panel.
+pub fn Palette.trace(p: Palette, n: u8) -> ui.Color {
+    if p.dark { mix(p.project(n), hex(0xcfe6ffu32), 0.62) } else { p.project(n) }
+}
+
+/// The place of a theme among `PRESETS`, or berth's own.
+pub fn find(key: str, dark: bool) -> u64 {
+    for i in 0..PRESETS.len() { if PRESETS[i].dark == dark && PRESETS[i].key == key { return i } }
+    if dark { 0 } else { 6 }
+}

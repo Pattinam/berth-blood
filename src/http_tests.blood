@@ -1,0 +1,38 @@
+namespace berth.http_tests
+
+/// What is read when the other end says `said`, in crumbs, as a slow line brings it.
+priv fn hear(said: str) -> (str, bool) {
+    let w = berth.http.Wire.new(-1)
+    let all = std.bytes.of_str(said)
+    let at: u64 = 0
+    while at < all.len() {
+        let end = std.num.min(at + 3, all.len())
+        w.feed(all.view_of()[at..end])
+        at = end
+    }
+    w.ended()
+    (std.text.from_utf8_slice(w.body) ?? "?", !w.broken && w.status == 200)
+}
+
+test "every kind of body is read" {
+    assert hear(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\nb;x=1\r\n containers\r\n0\r\n\r\n"
+    ) == ("hello containers", true)
+    assert hear("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n[]more") == ("[]", true)
+    assert hear("HTTP/1.1 200 OK\r\n\r\nto the end") == ("to the end", true)
+}
+
+test "a broken answer is an error and not a short list" {
+    assert !hear("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\nhalf").1
+    assert !hear("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhalf").1
+    assert !hear("SSH-2.0-OpenSSH\r\n").1
+    assert !hear("").1
+}
+
+test "a stream is taken line by line" {
+    let w = berth.http.Wire.new(-1)
+    w.feed(std.bytes.of_str("HTTP/1.1 200 OK\r\n\r\none\ntwo\nthr"))
+    assert w.line() == .Some(std.bytes.of_str("one"))
+    assert w.line() == .Some(std.bytes.of_str("two"))
+    assert w.line() is .None
+}

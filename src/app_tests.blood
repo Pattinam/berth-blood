@@ -1,0 +1,209 @@
+/// berth without a screen: keys are pressed, the mouse is clicked.
+namespace berth.app_tests
+
+/// The demo in a scene of 1280 by 820.
+priv struct Desk { s: berth.app.App, w: ui.Scene<berth.app.Msg>, sh: ui.Window }
+
+const NOW: i64 = 1798167400
+
+priv fn Desk.new() -> Desk {
+    let s = berth.app.App.new(berth.demo.prefs(), berth.prefs.Seen.new(), true)
+    s.now = NOW
+    s.ns = 5_000_000_000
+    berth.demo.start(mut s, 45)
+    let w = ui.Scene.open<berth.app.Msg>(2048, 1280.0, 820.0)
+    w.prefer(ui.MotionPref.Instant)
+    let d = Desk { s: move s, w: move w, sh: ui.Window.headless(ui.tokens.Theme.Light) }
+    d.look()
+    d
+}
+
+priv fn Desk.look(mut d: Desk) {
+    d.w.invalidate()
+    let _ = d.w.step_with(d.s, mut d.sh, ui.OutlineText {}, berth.view.draw)
+}
+
+priv fn Desk.put(mut d: Desk, ev: ui.Input) {
+    d.w.input_with(mut d.s, ev, berth.view.draw, |mut s, move m, move cmds| {
+        s.on(move m, mut cmds)
+        move cmds
+    })
+    d.look()
+}
+
+/// `j`, `shift-g`, `ctrl-p`, `enter`, with spaces between.
+priv fn Desk.press(mut d: Desk, keys: str) {
+    for k in keys.split(" ") {
+        let mods = ui.Mods { cmd: k.starts_with("ctrl-"), shift: k.starts_with("shift-") }
+        let name = k.replace("ctrl-", "").replace("shift-", "")
+        let key: ui.KeyIn = match name {
+            "enter" => .Enter
+            "esc" => .Escape
+            "down" => .Down
+            "up" => .Up
+            _ => .Char { ch: name.byte(0).to_u32() }
+        }
+        d.put(.Key { key, mods })
+    }
+}
+
+priv fn Desk.type(mut d: Desk, text: str) { d.put(.Commit { text: text.clone() }) }
+
+priv fn Desk.click(mut d: Desk, x: f32, y: f32) {
+    d.put(.Move { x, y })
+    d.put(.Down { x, y })
+    d.put(.Up { x, y })
+}
+
+priv fn Desk.project(d: Desk) -> str { d.s.sites[d.s.at].project.clone() }
+priv fn Desk.row(d: Desk) -> u64 { d.s.sites[d.s.at].row_at() ?? 99 }
+
+test "keys move through projects and containers" {
+    let d = Desk.new()
+    assert d.project() == "bakery"
+    d.press("j")
+    assert d.project() == "printer"
+    d.press("j j j")
+    assert d.project() == "observatory"
+    d.press("g g")
+    assert d.project() == "bakery"
+    d.press("l j j")
+    assert d.s.pane == .Boxes && d.row() == 2
+    d.press("shift-g")
+    assert d.row() == 4
+    d.press("h k")
+    assert d.s.pane == .Projects
+    d.press("m")
+    assert d.project() == "library"
+}
+
+test "enter keeps to one container's logs, and escape lets go" {
+    let d = Desk.new()
+    let all = d.s.shown.len()
+    d.press("l enter")
+    assert d.s.only == 0 && d.s.shown.len() < all && d.s.shown.len() > 0
+    d.press("esc")
+    assert d.s.only == -1 && d.s.shown.len() == all
+}
+
+test "logs are searched, and letters typed there are no keys" {
+    let d = Desk.new()
+    let all = d.s.shown.len()
+    d.press("/")
+    d.type("jk oven")
+    assert d.project() == "bakery"
+    assert d.s.query.value == "jk oven" && d.s.shown.is_empty()
+    d.press("esc")
+    assert d.s.query.value == "" && d.s.shown.len() == all
+    d.press("j")
+    assert d.project() == "printer"
+}
+
+test "the finder goes to a container on another computer" {
+    let d = Desk.new()
+    d.press("ctrl-p")
+    assert d.s.finder && d.s.items.len() > 3
+    d.type("covers")
+    assert d.s.items[0].name == "covers"
+    d.press("enter")
+    assert !d.s.finder && d.s.at == 1 && d.project() == "library" && d.row() == 2
+}
+
+test "the finder's list is walked, and escape closes it" {
+    let d = Desk.new()
+    d.press("ctrl-p down down up")
+    assert d.s.item == 1
+    d.press("esc")
+    assert !d.s.finder && d.project() == "bakery"
+}
+
+test "settings are opened and closed, and keep the list's keys away" {
+    let d = Desk.new()
+    d.press("ctrl-, j")
+    assert d.s.settings && d.project() == "bakery"
+    d.press("esc")
+    assert !d.s.settings
+    d.press("j")
+    assert d.project() == "printer"
+}
+
+test "a computer is added by its name for ssh, and nothing else is" {
+    let d = Desk.new()
+    let cmds = ui.Cmds.new<berth.app.Msg>()
+    d.s.add.set("ssh cellar")
+    d.s.on(.Add, mut cmds)
+    assert d.s.sites.len() == 3 && d.s.sites[2].key == "cellar" && d.s.keep_prefs
+    d.s.add.set("-oProxyCommand=evil")
+    d.s.on(.Add, mut cmds)
+    assert d.s.sites.len() == 3
+    d.s.on(.Set { to: .Forget { i: 0 } }, mut cmds)
+    assert d.s.sites.len() == 2 && d.s.sites[1].key == "cellar" && d.s.leaving.len() == 1
+}
+
+test "a press on the deck, on a row and on a project finds them" {
+    let d = Desk.new()
+    // The second stack's first container.
+    d.click(400.0, 205.0)
+    assert d.project() == "printer" && d.s.pane == .Boxes
+    d.click(120.0, 285.0)
+    assert d.project() == "bakery" && d.s.pane == .Projects
+    d.click(500.0, 460.0)
+    assert d.row() == 2 && d.s.pane == .Boxes
+}
+
+test "the log stays at its end, unless it is moved" {
+    let d = Desk.new()
+    let end = d.s.log_top
+    assert d.s.at_end && end > 0.0
+    d.put(.Wheel { x: 700.0, y: 700.0, dy: -60.0 })
+    assert !d.s.at_end && d.s.log_top == end - 60.0
+    d.put(.Wheel { x: 700.0, y: 700.0, dy: 600.0 })
+    assert d.s.at_end && d.s.log_top == end
+}
+
+test "what starts comes down, and what ran before just stands" {
+    let d = Desk.new()
+    assert d.s.falling == 0
+    for _ in 0..4u64 { berth.demo.goes_on(mut d.s) }
+    assert d.s.falling > d.s.ns
+    assert d.s.sites[0].projects[1].name == "observatory" && d.s.sites[0].projects[1].up() == 4
+}
+
+test "names answer to the beginnings of their words" {
+    assert (
+        berth.app.rank("postgres", "printer on attic", "po") ?? 99
+    ) < (berth.app.rank("library-postgres", "", "po") ?? 99)
+    assert (
+        berth.app.rank("library-postgres", "", "po") ?? 99
+    ) < (berth.app.rank("kitchen-depot", "", "po") ?? 99)
+    assert berth.app.rank("redis", "printer on attic", "po") is .None
+    assert berth.app.rank("postgres", "printer on attic", "post attic") is .Some(_)
+    assert berth.app.rank("postgres", "printer on attic", "post lap") is .None
+    assert berth.app.rank("printer", "", "PRINTER") == .Some(0)
+}
+
+test "every size, theme and sheet can be drawn" {
+    let d = Desk.new()
+    let cmds = ui.Cmds.new<berth.app.Msg>()
+    for i in 0..berth.theme.PRESETS.len() {
+        d.s.on(
+            .Set { to: .Mode { v: if berth.theme.PRESETS[i].dark { .Dark } else { .Light } } },
+            mut cmds,
+        )
+        d.s.on(.Set { to: .Theme { i } }, mut cmds)
+        d.look()
+    }
+    for x in berth.app.SECTIONS {
+        d.s.on(.Section { s: x }, mut cmds)
+        d.look()
+    }
+    d.s.settings = false
+    for n in [80u64, 125, 150] {
+        d.s.on(.Set { to: .Text { n } }, mut cmds)
+        for (w, h) in [(940.0f32, 600.0f32), (300.0f32, 200.0f32), (3000.0f32, 2000.0f32)] {
+            d.put(.Resize { width: w, height: h })
+            d.s.on(.Size { w, h, focused: true }, mut cmds)
+            d.look()
+        }
+    }
+}
