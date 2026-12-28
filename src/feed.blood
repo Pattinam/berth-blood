@@ -77,10 +77,10 @@ priv fn bury(mut f: Feed, w: berth.http.Wire) {
 }
 
 pub fn Feed.wires(f: Feed, mut into: Vec<i32>) {
-    if f.events.raw >= 0 { into.push(f.events.raw) }
-    if f.list.raw >= 0 { into.push(f.list.raw) }
-    if f.pods.raw >= 0 { into.push(f.pods.raw) }
-    if f.figures.raw >= 0 { into.push(f.figures.raw) }
+    if f.events.waits() { into.push(f.events.raw) }
+    if f.list.waits() { into.push(f.list.raw) }
+    if f.pods.waits() { into.push(f.pods.raw) }
+    if f.figures.waits() { into.push(f.figures.raw) }
     for l in f.logs { into.push(l.wire.raw) }
 }
 

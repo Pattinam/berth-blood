@@ -1,0 +1,474 @@
+/// The icon in the desktop's tray, by D-Bus (StatusNotifierItem): KDE has a place for it, GNOME
+/// with its AppIndicator extension, Waybar and others. The same as `rust/src/tray.rs`, but there a
+/// crate speaks to the bus, and here berth does.
+namespace berth.tray
+
+const BUS: str = "org.freedesktop.DBus"
+const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+const WATCHER: str = "org.kde.StatusNotifierWatcher"
+const ITEM: str = "org.kde.StatusNotifierItem"
+const MENU: str = "com.canonical.dbusmenu"
+const ITEM_AT: str = "/StatusNotifierItem"
+const MENU_AT: str = "/MenuBar"
+
+/// What somebody wants of berth from outside its window.
+@derive(Copy, Eq, Show)
+pub enum Asked { Show, Turn, Quit }
+
+/// The lines of the menu that do something; those that only say something come from `SAID` on.
+const OPEN: i32 = 1
+const QUIT: i32 = 2
+const FIRST_RULE: i32 = 3
+const LAST_RULE: i32 = 4
+const SAID: i32 = 10
+
+pub struct Tray {
+    pub line: berth.bus.Line = berth.bus.Line {}
+    id: str = "berth"
+    /// Its own name on the bus.
+    name: str = ""
+    /// What each computer does, in words.
+    lines: Vec<str> = []
+    /// Something shows the icon.
+    pub panel: bool = false
+    /// The numbers of the questions whose answers matter: to be let in, and whether anybody looks.
+    enlisted: u32 = 0u32
+    looked: u32 = 0u32
+    revision: u32 = 1u32
+}
+
+/// Puts the icon up.
+pub fn put_up(
+    id: str, lines: Vec<str>,
+) -> Tray needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    let place = berth.bus.place(
+        std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "", std.sys.Env.var("XDG_RUNTIME_DIR") ?? "",
+    )
+    let me = std.sys.Fs.read_link("/proc/self") ?? "0"
+    let t = Tray {
+        line: berth.bus.Line.open(place), id: id.clone(), name: "$ITEM-$me-1", lines: lines.clone()
+    }
+    t.begin()
+    t.line.flush()
+    move t
+}
+
+/// Every connection says hello first. Then it takes its name, and asks to be told when a panel
+/// comes or goes.
+fn Tray.begin(mut t: Tray) {
+    let _ = t.line.post(berth.bus.call(BUS, "/org/freedesktop/DBus", BUS, "Hello"))
+    let name = berth.bus.call(BUS, "/org/freedesktop/DBus", BUS, "RequestName")
+    let o = berth.bus.Out.new()
+    o.str(t.name)
+    o.u32(4u32)
+    name.with("su", o)
+    let _ = t.line.post(move name)
+    for rule in [
+        "type='signal',sender='$BUS',member='NameOwnerChanged',arg0='$WATCHER'",
+        "type='signal',interface='$WATCHER',member='StatusNotifierHostRegistered'",
+        "type='signal',interface='$WATCHER',member='StatusNotifierHostUnregistered'",
+    ] {
+        let m = berth.bus.call(BUS, "/org/freedesktop/DBus", BUS, "AddMatch")
+        let o = berth.bus.Out.new()
+        o.str(rule)
+        m.with("s", o)
+        let _ = t.line.post(move m)
+    }
+    t.enlist()
+}
+
+/// Tells the panel's watcher of the icon.
+priv fn Tray.enlist(mut t: Tray) {
+    let m = berth.bus.call(WATCHER, "/StatusNotifierWatcher", WATCHER, "RegisterStatusNotifierItem")
+    let o = berth.bus.Out.new()
+    o.str(t.name)
+    m.with("s", o)
+    t.enlisted = t.line.post(move m)
+}
+
+/// The watcher may be there without a panel.
+priv fn Tray.look(mut t: Tray) {
+    let m = berth.bus.call(WATCHER, "/StatusNotifierWatcher", PROPERTIES, "Get")
+    let o = berth.bus.Out.new()
+    o.str(WATCHER)
+    o.str("IsStatusNotifierHostRegistered")
+    m.with("ss", o)
+    t.looked = t.line.post(move m)
+}
+
+/// New words for the computers.
+pub fn Tray.tell(mut t: Tray, lines: Vec<str>) {
+    if lines == t.lines { return }
+    t.lines = lines.clone()
+    t.revision += 1u32
+    let _ = t.line.post(berth.bus.signal(ITEM_AT, ITEM, "NewToolTip"))
+    let m = berth.bus.signal(MENU_AT, MENU, "LayoutUpdated")
+    let o = berth.bus.Out.new()
+    o.u32(t.revision)
+    o.i32(0)
+    m.with("ui", o)
+    let _ = t.line.post(move m)
+}
+
+/// berth's mark without its tile, `n` dots wide: as `assets/desktop/berth.svg`, with a quay that is
+/// seen on a dark panel and on a light one. Each dot is alpha, red, green, blue.
+pub fn mark(n: i32) -> Vec<u8> {
+    let parts: [([f32; 4], [u8; 3]); 5] = [
+        ([0.0, 0.0, 7.0, 5.0], [208u8, 134u8, 32u8]),
+        ([8.5, 0.0, 7.0, 5.0], [38u8, 150u8, 122u8]),
+        ([0.0, 6.5, 15.5, 5.0], [52u8, 125u8, 208u8]),
+        ([17.0, 6.5, 7.0, 5.0], [164u8, 98u8, 174u8]),
+        ([0.0, 13.5, 24.0, 2.0], [134u8, 146u8, 153u8]),
+    ]
+    let one = n.to_f32() / 24.0
+    // It stands on whole dots, or its edges would be soft.
+    let top = std.f32.round((n.to_f32() - 15.5 * one) / 2.0)
+    let out: Vec<u8> = []
+    for y in 0..n {
+        for x in 0..n {
+            let dot: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+            for (at, c) in parts {
+                if within(x.to_f32(), at[0], at[2], one)
+                    && within(y.to_f32() - top, at[1], at[3], one) {
+                    dot = [255u8, c[0], c[1], c[2]]
+                }
+            }
+            for b in dot { out.push(b) }
+        }
+    }
+    move out
+}
+
+priv fn within(at: f32, from: f32, long: f32, one: f32) -> bool {
+    at + 1.0 > std.f32.round(from * one) && at < std.f32.round((from + long) * one)
+}
+
+pub const SIZES: [i32; 6] = [16, 22, 24, 32, 48, 64]
+
+priv fn icons(mut o: berth.bus.Out, sizes: [i32]) {
+    let all = o.begin(8)
+    for n in sizes {
+        o.pad(8)
+        o.i32(n)
+        o.i32(n)
+        let dots = o.begin(1)
+        for b in mark(n) { o.byte(b) }
+        o.end(dots)
+    }
+    o.end(all)
+}
+
+const ITEM_HAS: [str; 11] = [
+    "Category", "Id", "Title", "Status", "WindowId", "IconName", "IconThemePath", "IconPixmap",
+    "ToolTip", "ItemIsMenu", "Menu"
+]
+const MENU_HAS: [str; 4] = ["Version", "TextDirection", "Status", "IconThemePath"]
+
+/// A property as a value of any kind; false: there is none of that name.
+priv fn Tray.property(t: Tray, of: str, name: str, mut o: berth.bus.Out) -> bool {
+    if of == MENU {
+        match name {
+            "Version" => {
+                o.sign("u")
+                o.u32(3u32)
+            }
+            "TextDirection" => o.any_str("ltr")
+            "Status" => o.any_str("normal")
+            "IconThemePath" => {
+                o.sign("as")
+                o.end(o.begin(4))
+            }
+            _ => return false
+        }
+        return true
+    }
+    if of != ITEM { return false }
+    match name {
+        "Category" => o.any_str("ApplicationStatus")
+        "Id" => o.any_str(t.id)
+        "Title" => o.any_str("berth")
+        "Status" => o.any_str("Active")
+        "IconName" | "IconThemePath" => o.any_str("")
+        "WindowId" => {
+            o.sign("i")
+            o.i32(0)
+        }
+        "ItemIsMenu" => {
+            o.sign("b")
+            o.bool(false)
+        }
+        "Menu" => {
+            o.sign("o")
+            o.str(MENU_AT)
+        }
+        "IconPixmap" => {
+            o.sign("a(iiay)")
+            icons(mut o, SIZES)
+        }
+        "ToolTip" => {
+            o.sign("(sa(iiay)ss)")
+            o.pad(8)
+            o.str("")
+            icons(mut o, [])
+            o.str("berth")
+            let all = ""
+            for l in t.lines {
+                if !all.is_empty() { all.push(", ") }
+                all.push(l)
+            }
+            o.str(all)
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn Tray.properties(t: Tray, of: str, mut o: berth.bus.Out) {
+    let all = o.begin(8)
+    let names: Vec<str> = if of == ITEM {
+        [n.clone() for n in ITEM_HAS]
+    } else if of == MENU {
+        [n.clone() for n in MENU_HAS]
+    } else {
+        []
+    }
+    for n in names {
+        o.pad(8)
+        o.str(n)
+        let _ = t.property(of, n, mut o)
+    }
+    o.end(all)
+}
+
+/// The numbers of the menu's lines, from the top.
+fn Tray.rows(t: Tray) -> Vec<i32> {
+    let out: Vec<i32> = [OPEN, FIRST_RULE]
+    for i in 0..t.lines.len() { out.push(SAID + i.to_i32()) }
+    if !t.lines.is_empty() { out.push(LAST_RULE) }
+    out.push(QUIT)
+    move out
+}
+
+/// What a line of the menu is like.
+priv fn Tray.row(t: Tray, id: i32, mut o: berth.bus.Out) {
+    let all = o.begin(8)
+    if id == 0 {
+        o.pad(8)
+        o.str("children-display")
+        o.any_str("submenu")
+    } else if id == FIRST_RULE || id == LAST_RULE {
+        o.pad(8)
+        o.str("type")
+        o.any_str("separator")
+    } else {
+        let i = (id - SAID).to_i64()
+        let label = if id == OPEN {
+            "Open berth"
+        } else if id == QUIT {
+            "Quit"
+        } else if i >= 0 && i < t.lines.len().to_i64() {
+            t.lines[i.to_u64()].clone()
+        } else {
+            ""
+        }
+        o.pad(8)
+        o.str("label")
+        // An underline would be a key; no computer's name has one.
+        o.any_str(label.replace("_", "__"))
+        if id >= SAID {
+            o.pad(8)
+            o.str("enabled")
+            o.sign("b")
+            o.bool(false)
+        }
+    }
+    o.end(all)
+}
+
+/// A line of the menu with those under it: only the menu itself has any.
+priv fn Tray.branch(t: Tray, id: i32, mut o: berth.bus.Out) {
+    o.pad(8)
+    o.i32(id)
+    t.row(id, mut o)
+    let under = o.begin(4)
+    if id == 0 {
+        for r in t.rows() {
+            o.sign("(ia{sv}av)")
+            t.branch(r, mut o)
+        }
+    }
+    o.end(under)
+}
+
+const EASY: str = "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd\">\n"
+
+priv fn method(name: str, takes: Vec<str>, gives: Vec<str>) -> str {
+    let out = "<method name=\"$name\">"
+    for s in takes { out.push("<arg type=\"$s\" direction=\"in\"/>") }
+    for s in gives { out.push("<arg type=\"$s\" direction=\"out\"/>") }
+    out.push("</method>")
+    move out
+}
+
+/// What can be asked at a path, for programs that look before they ask.
+priv fn about(path: str) -> str {
+    let out = "$EASY<node>"
+    if path == "/" { out.push("<node name=\"StatusNotifierItem\"/><node name=\"MenuBar\"/>") }
+    if path == ITEM_AT || path == MENU_AT {
+        out.push(
+            "<interface name=\"$PROPERTIES\">${method("Get", ["s", "s"], ["v"])}${method("GetAll", ["s"], ["a{sv}"])}</interface>"
+        )
+    }
+    if path == ITEM_AT {
+        out.push(
+            "<interface name=\"$ITEM\">${method("Activate", ["i", "i"], [])}${method("SecondaryActivate", ["i", "i"], [])}${method("ContextMenu", ["i", "i"], [])}${method("Scroll", ["i", "s"], [])}"
+        )
+        for (n, s) in [
+            ("Category", "s"), ("Id", "s"), ("Title", "s"), ("Status", "s"), ("WindowId", "i"),
+            ("IconName", "s"), ("IconThemePath", "s"), ("IconPixmap", "a(iiay)"),
+            ("ToolTip", "(sa(iiay)ss)"), ("ItemIsMenu", "b"), ("Menu", "o")
+        ] {
+            out.push("<property name=\"$n\" type=\"$s\" access=\"read\"/>")
+        }
+        out.push("<signal name=\"NewToolTip\"/></interface>")
+    }
+    if path == MENU_AT {
+        out.push(
+            "<interface name=\"$MENU\">${method("GetLayout", ["i", "i", "as"], ["u", "(ia{sv}av)"])}${method("GetGroupProperties", ["ai", "as"], ["a(ia{sv})"])}${method("GetProperty", ["i", "s"], ["v"])}${method("Event", ["i", "s", "v", "u"], [])}${method("EventGroup", ["a(isvu)"], ["ai"])}${method("AboutToShow", ["i"], ["b"])}${method("AboutToShowGroup", ["ai"], ["ai", "ai"])}"
+        )
+        for (n, s) in [
+            ("Version", "u"), ("TextDirection", "s"), ("Status", "s"), ("IconThemePath", "as")
+        ] {
+            out.push("<property name=\"$n\" type=\"$s\" access=\"read\"/>")
+        }
+        out.push(
+            "<signal name=\"LayoutUpdated\"><arg type=\"u\"/><arg type=\"i\"/></signal></interface>"
+        )
+    }
+    out.push("</node>")
+    move out
+}
+
+priv fn picked(id: i32, what: str, mut asked: Vec<Asked>) {
+    if what != "clicked" { return }
+    if id == OPEN { asked.push(.Show) }
+    if id == QUIT { asked.push(.Quit) }
+}
+
+/// Answers a call. What somebody wants of berth by it goes into `asked`.
+priv fn Tray.serve(mut t: Tray, m: berth.bus.Message, mut asked: Vec<Asked>) {
+    let i = berth.bus.In.new(m.body.view_of())
+    let o = berth.bus.Out.new()
+    let sign = ""
+    let known = true
+    match "${m.of}.${m.name}" {
+        "org.kde.StatusNotifierItem.Activate" => asked.push(.Turn)
+        // The leave to bring a window to the front: `ui` has no way to hand it over.
+        "org.kde.StatusNotifierItem.ProvideXdgActivationToken" | "org.kde.StatusNotifierItem.SecondaryActivate" | "org.kde.StatusNotifierItem.ContextMenu" | "org.kde.StatusNotifierItem.Scroll" => ()
+        "org.freedesktop.DBus.Peer.Ping" => ()
+        "org.freedesktop.DBus.Introspectable.Introspect" => {
+            o.str(about(m.path))
+            sign = "s"
+        }
+        "org.freedesktop.DBus.Properties.Get" => {
+            let of = i.str()
+            let name = i.str()
+            known = t.property(of, name, mut o)
+            sign = "v"
+        }
+        "org.freedesktop.DBus.Properties.GetAll" => {
+            t.properties(i.str(), mut o)
+            sign = "a{sv}"
+        }
+        "com.canonical.dbusmenu.GetLayout" => {
+            o.u32(t.revision)
+            t.branch(i.i32(), mut o)
+            sign = "u(ia{sv}av)"
+        }
+        "com.canonical.dbusmenu.GetGroupProperties" => {
+            let ids = numbers(mut i)
+            let all = o.begin(8)
+            for id in if ids.is_empty() { t.rows() } else { move ids } {
+                o.pad(8)
+                o.i32(id)
+                t.row(id, mut o)
+            }
+            o.end(all)
+            sign = "a(ia{sv})"
+        }
+        "com.canonical.dbusmenu.Event" => {
+            let id = i.i32()
+            picked(id, i.str(), mut asked)
+        }
+        "com.canonical.dbusmenu.EventGroup" => {
+            let end = i.u32().to_u64()
+            i.pad(8)
+            end += i.at
+            while i.at < end && !i.wrong {
+                i.pad(8)
+                let id = i.i32()
+                let what = i.str()
+                i.pass()
+                let _ = i.u32()
+                if !i.wrong { picked(id, what, mut asked) }
+            }
+            o.end(o.begin(4))
+            sign = "ai"
+        }
+        "com.canonical.dbusmenu.AboutToShow" => {
+            o.bool(false)
+            sign = "b"
+        }
+        "com.canonical.dbusmenu.AboutToShowGroup" => {
+            o.end(o.begin(4))
+            o.end(o.begin(4))
+            sign = "aiai"
+        }
+        _ => known = false
+    }
+    if m.flags & berth.bus.NO_ANSWER != 0 { return }
+    if !known {
+        let _ = t.line.post(berth.bus.refusal(m, "org.freedesktop.DBus.Error.UnknownMethod"))
+        return
+    }
+    let a = berth.bus.answer(m)
+    if !sign.is_empty() { a.with(sign, o) }
+    let _ = t.line.post(move a)
+}
+
+priv fn numbers(mut i: berth.bus.In) -> Vec<i32> {
+    let out: Vec<i32> = []
+    let end = i.u32().to_u64() + i.at
+    while i.at < end && !i.wrong { out.push(i.i32()) }
+    move out
+}
+
+/// Takes one message from the bus.
+pub fn Tray.hear(mut t: Tray, m: berth.bus.Message, mut asked: Vec<Asked>) {
+    if m.kind == berth.bus.CALL {
+        t.serve(m, mut asked)
+        return
+    }
+    if m.kind == berth.bus.SIGNAL {
+        if m.name == "NameOwnerChanged" && m.who == BUS {
+            let i = berth.bus.In.new(m.body.view_of())
+            let (_, _, now) = (i.str(), i.str(), i.str())
+            // The panel may only be starting anew.
+            if now.is_empty() { t.panel = false } else { t.enlist() }
+        } else if m.of == WATCHER { t.look() }
+        return
+    }
+    if m.to == t.enlisted {
+        if m.kind == berth.bus.ANSWER { t.look() } else { t.panel = false }
+    } else if m.to == t.looked {
+        let i = berth.bus.In.new(m.body.view_of())
+        t.panel = m.kind == berth.bus.ANSWER && i.sign() == "b" && i.u32() == 1
+    }
+}
+
+/// Hears what has come, and answers.
+pub fn Tray.turn(mut t: Tray, mut asked: Vec<Asked>) needs { std.sys.Net } {
+    for m in t.line.pump() { t.hear(m, mut asked) }
+    if t.line.raw < 0 { t.panel = false }
+    t.line.flush()
+}

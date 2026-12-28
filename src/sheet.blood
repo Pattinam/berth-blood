@@ -265,7 +265,7 @@ priv const ROWS: (str, str, str) = (
 priv const TRAY: (str, str, str) = (
     "Stay in the tray when",
     "The links stay up, and berth is back at once. Ctrl Q ends it",
-    "tray icon background minimize minimise close quit hide window",
+    "tray icon background close quit hide window",
 )
 priv const MOVES: (str, str, str) = (
     "Movement", "Boxes come down, choices fade. Never longer than 0.2 seconds", "animation motion",
@@ -649,8 +649,9 @@ priv fn appearance(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
         line(s, mut v, mut n, TRAY) { mut v =>
             choice(mut v, p, [
                 ("Never", q.tray is .Never, .Tray { v: .Never }),
-                ("Closed", q.tray is .Closed, .Tray { v: .Closed }),
-                ("Closed or minimised", q.tray is .Both, .Tray { v: .Both }),
+                ("Closed", !(q.tray is .Never), .Tray {
+                    v: if q.tray is .Never { .Closed } else { q.tray }
+                }),
             ])
         }
         line(s, mut v, mut n, MOVES) { mut v => toggle(mut v, q.motion, p, .Motion) }

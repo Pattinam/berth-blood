@@ -15,6 +15,15 @@ pub fn main() -> u8 {
         }
         let demo = args.contains("--demo")
         let begun = std.sys.Clock.now()
+        // The version in Rust may run beside this one, and the demo beside both.
+        let name = if demo { "berth-blood-demo" } else { "berth-blood" }
+        let door = match berth.single.start(name) {
+            .First { door } => move door
+            .Second { heard } => {
+                if !heard { std.sys.Stdio.eprintln("berth runs already, but does not answer.") }
+                return if heard { 0u8 } else { 1u8 }
+            }
+        }
         // `BERTH_TIMES=1 berth` tells how long it took to be there.
         let times = std.sys.Env.var("BERTH_TIMES") is .Some(_)
         let files = if demo { berth.prefs.Files {} } else { berth.prefs.Files.own() }
@@ -31,7 +40,7 @@ pub fn main() -> u8 {
         if times {
             std.sys.Stdio.eprintln("ready to draw after ${(std.sys.Clock.now() - begun) / 1000} µs")
         }
-        run(mut s, files, begun, times)
+        run(mut s, berth.home.Home.new(name, move door), files, begun, times)
         0u8
     }
 }
@@ -46,10 +55,11 @@ priv fn letters() -> str needs { std.sys.Env, std.sys.Fs } {
     "${me[..end]}../rust/assets/fonts"
 }
 
-/// The window, until it is closed.
+/// The window, until berth is told to end.
 pub fn run(
-    mut s: berth.app.App, files: berth.prefs.Files, begun: u64, times: bool,
-) needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    mut s: berth.app.App, move home: berth.home.Home, files: berth.prefs.Files, begun: u64,
+    times: bool,
+) needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let fonts = letters()
     let size = s.seen.size()
     let kids = berth.ssh.Kids.new()
@@ -57,11 +67,16 @@ pub fn run(
     for i in 0..berth.theme.FILES.len() {
         r.font(berth.theme.REGULAR + i.to_u8(), "$fonts/${berth.theme.FILES[i]}")
     }
+    // Closed, it may go on in the tray.
+    r.set_quit_policy(.Explicit)
     let drawn: u64 = 0
+    let gone = false
     s.own.begun = begun
     let laid: u64 = 0
     let ready = false
     while r.next(mut s, |s, mut sh| {
+        // What is not named here is closed.
+        if s.away { return }
         sh.window_with(.Main, "berth", ui.app.WindowSpec {
             kind: .Standard {
                 initial_size: ui.app.Size { w: size.0, h: size.1 }
@@ -71,9 +86,14 @@ pub fn run(
             motion: if s.prefs.motion { .Full } else { .Instant }
             capacity: 2048
         })
+        sh.on_close(.CloseWindow)
         sh.on_change { w => berth.app.Msg.Size { w: w.w, h: w.h, focused: w.focused } }
-        for raw in berth.outside.wires(s) { sh.fd(raw, .Ready) }
-        sh.every("look", std.time.millis(berth.outside.pause(s)), .Ready)
+        let wires = berth.outside.wires(s)
+        home.wires(mut wires)
+        for raw in wires { sh.fd(raw, .Ready) }
+        sh.every(
+            "look", std.time.millis(if home.waits() { 20 } else { berth.outside.pause(s) }), .Ready,
+        )
         if s.still { sh.every("demo", std.time.millis(2000), .Demo) }
     }, |_w, s, mut v| {
         let from = std.sys.Clock.now()
@@ -112,8 +132,27 @@ pub fn run(
             let text = std.mem.replace(mut s.copy, "")
             let _ = r.with_window(.Main, |mut sh| { let _ = sh.clipboard_write(text) })
         }
+        if home.turn(mut s) { r.invalidate(.Main) }
+        if gone {
+            if s.back { s.comes_back() }
+            while s.away && !home.quit {
+                let wires = berth.outside.wires(s)
+                home.wires(mut wires)
+                berth.home.wait(wires, if home.waits() { 20 } else { berth.outside.pause(s) })
+                s.ready = true
+                let _ = berth.outside.turn(mut s, mut kids, files)
+                let _ = home.turn(mut s)
+            }
+            size = s.seen.size()
+            r.wake_now()
+        }
+        // The next turn closes the window, and the one after it is without.
+        gone = s.away
+        if gone { r.wake_now() }
+        if home.quit { r.request_quit() }
     }
     r.close()
+    home.shut()
     kids.close()
     if !s.still { let _ = files.keep_seen(s.seen) }
 }

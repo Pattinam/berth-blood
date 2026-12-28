@@ -1,0 +1,152 @@
+/// The window, and what stays of berth without it: its links to the computers, what it is doing,
+/// and the icon in the tray. As `rust/src/home.rs`.
+///
+/// Two things `ui` has no way to do on Linux. It never hears that a window was minimised, so berth
+/// goes into the tray only when it is closed. And it cannot bring a window to the front: berth then
+/// closes it and opens it anew, which the desktop puts in front.
+namespace berth.home
+
+pub struct Home {
+    /// Empty: a window alone, as for pictures.
+    name: str = ""
+    pub door: berth.single.Door = berth.single.Door {}
+    pub tray: berth.tray.Tray = berth.tray.Tray {}
+    /// The icon is wanted, and berth has tried.
+    up: bool = false
+    pub quit: bool = false
+}
+
+pub fn Home.new(name: str, move door: berth.single.Door) -> Home {
+    Home { name: name.clone(), door: move door }
+}
+
+/// What wakes berth beside the computers.
+pub fn Home.wires(h: Home, mut out: Vec<i32>) {
+    h.door.wires(mut out)
+    if h.tray.line.raw >= 0 { out.push(h.tray.line.raw) }
+}
+
+/// Something could not be sent at once: berth looks again soon.
+pub fn Home.waits(h: Home) -> bool { h.tray.line.waits() }
+
+/// Puts the icon up or takes it away, as the settings say, and does what others ask. Whether there
+/// is something new to draw.
+pub fn Home.turn(
+    mut h: Home, mut s: berth.app.App,
+) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    if h.name.is_empty() { return false }
+    let wanted = !(s.prefs.tray is .Never)
+    if wanted != h.up {
+        h.up = wanted
+        h.tray.line.shut()
+        h.tray = if wanted { berth.tray.put_up(h.name, s.in_short()) } else { berth.tray.Tray {} }
+    }
+    let asked: Vec<berth.tray.Asked> = []
+    h.tray.turn(mut asked)
+    s.panel = h.tray.panel
+    if h.door.turn(s.ns) { asked.push(.Show) }
+    for a in asked {
+        match a {
+            .Show => s.show_window()
+            .Turn => s.turn_window()
+            .Quit => h.quit = true
+        }
+    }
+    if h.up {
+        h.tray.tell(s.in_short())
+        h.tray.line.flush()
+    }
+    !asked.is_empty()
+}
+
+pub fn Home.shut(mut h: Home) needs { std.sys.Net } {
+    h.tray.line.shut()
+    h.door.shut()
+}
+
+/// Waits until one of the sockets has something to say, or so many milliseconds. Without a window
+/// `ui` would look 250 times a second.
+pub fn wait(wires: Vec<i32>, ms: i64) needs { std.sys.Poll, std.sys.Clock } {
+    let done = try {
+        let p = std.sys.Poll.open()?
+        for i in 0..wires.len() {
+            let _ = try std.sys.Poll.register(
+                mut p, wires[i], std.sys.Token { raw: i }, std.sys.Interest.of(.Readable),
+            )
+        }
+        let out: Vec<std.sys.PollEvent> = []
+        let went = try std.sys.Poll.wait(mut p, mut out, .Some(ms.to_u64() * 1_000_000))
+        std.sys.Poll.close(mut p)?
+        went is .Ok(_)
+    } catch { _ => false }
+    // Never round and round without a rest.
+    if !done { std.sys.Clock.sleep(std.time.millis(std.num.min(ms, 100))) }
+}
+
+/// Some panels take the keys when they are clicked: a window that was in front until a moment ago
+/// is still the one that is meant.
+const MOMENT: u64 = 400_000_000
+
+/// berth goes on in the tray, and its window goes.
+pub fn berth.app.App.goes_away(mut s: berth.app.App) {
+    s.away = true
+    s.back = false
+    s.focused = false
+    s.left_at = 0
+    s.finder = false
+    s.settings = false
+    s.ask = .None
+    s.notice = .None
+    // Nobody reads the logs now.
+    s.read_logs = true
+}
+
+/// Out of the tray, with a new window.
+pub fn berth.app.App.comes_back(mut s: berth.app.App) {
+    s.away = false
+    s.back = false
+    s.dusk = true
+    s.log_of = []
+    s.look_at_logs()
+}
+
+/// Brings the window to the front, or a new one if there is none.
+pub fn berth.app.App.show_window(mut s: berth.app.App) {
+    if s.away { if !s.back { s.comes_back() } } else if !s.focused {
+        s.away = true
+        s.back = true
+    }
+}
+
+/// A click on the icon: the window comes to the front, or goes away if it is there already.
+pub fn berth.app.App.turn_window(mut s: berth.app.App) {
+    let front = s.focused || s.left_at > 0 && s.ns < s.left_at + MOMENT
+    if !s.away && front { s.goes_away() } else { s.show_window() }
+}
+
+/// Whether berth goes on in the tray when its window is closed. Without anybody to show the icon
+/// there would be no way back.
+pub fn berth.app.App.stays(s: berth.app.App) -> bool { s.panel && !(s.prefs.tray is .Never) }
+
+/// How many containers run on each computer, and of how many.
+pub fn berth.app.App.in_short(s: berth.app.App) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in s.sites {
+        let what = match x.feed.link {
+            .Off => continue
+            .Waiting => "connecting"
+            .Lost { .. } => "not connected"
+            .Up => {
+                let up: u64 = 0
+                let all: u64 = 0
+                for p in x.projects { for c in p.boxes {
+                    all += 1
+                    if c.up() { up += 1 }
+                } }
+                "$up/$all"
+            }
+        }
+        out.push("${x.name()}: $what")
+    }
+    move out
+}

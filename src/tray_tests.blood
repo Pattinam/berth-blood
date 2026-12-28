@@ -1,0 +1,228 @@
+/// The tray's icon as the panel sees it, without a bus.
+namespace berth.tray_tests
+
+priv fn tray() -> berth.tray.Tray {
+    berth.tray.Tray { lines: ["This laptop: 0/16", "at_tic: 27/30"] }
+}
+
+/// What a panel would send, and what it gets back.
+priv fn ask(
+    mut t: berth.tray.Tray, of: str, name: str, sign: str, body: berth.bus.Out,
+) -> (berth.bus.Message, Vec<berth.tray.Asked>) {
+    let m = berth.bus.call("org.kde.StatusNotifierItem-1-1", "/MenuBar", of, name)
+    m.serial = 77u32
+    m.who = ":1.9"
+    m.with(sign, body)
+    let asked: Vec<berth.tray.Asked> = []
+    let _ = sent(mut t)
+    t.hear(m, mut asked)
+    let got = sent(mut t)
+    assert got.len() == 1
+    (got[0].clone(), move asked)
+}
+
+/// What the tray has put in its queue.
+priv fn sent(mut t: berth.tray.Tray) -> Vec<berth.bus.Message> {
+    let other = berth.bus.Line { greeted: true }
+    let out: Vec<berth.bus.Message> = []
+    assert other.feed(t.line.take(), mut out)
+    move out
+}
+
+test "values come back as they went" {
+    let o = berth.bus.Out.new()
+    o.byte(7u8)
+    o.i32(-2)
+    o.i32(-2147483648)
+    o.str("wörter")
+    o.any_str("s")
+    o.u32(4294967295u32)
+    let i = berth.bus.In.new(o.b.view_of())
+    assert i.byte() == 7 && i.i32() == -2 && i.i32() == -2147483648 && i.str() == "wörter"
+    i.pass()
+    assert i.u32() == 4294967295u32 && !i.wrong
+    let _ = i.str()
+    assert i.wrong
+}
+
+test "a message is read in pieces of any size" {
+    let m = berth.bus.call("org.x", "/a/b", "org.x.Of", "Name")
+    m.serial = 5u32
+    let o = berth.bus.Out.new()
+    o.str("one")
+    m.with("s", o)
+    let all: Vec<u8> = []
+    for b in std.bytes.of_str("DATA\r\nOK 0123\r\n") { all.push(b) }
+    for _ in 0..2u64 { for b in m.pack() { all.push(b) } }
+    let l = berth.bus.Line {}
+    let out: Vec<berth.bus.Message> = []
+    for b in all { assert l.feed([b], mut out) }
+    assert out.len() == 2
+    for g in out {
+        let i = berth.bus.In.new(g.body.view_of())
+        assert g.path == "/a/b" && g.of == "org.x.Of" && g.name == "Name" && g.whom == "org.x"
+            && g.serial == 5 && g.sign == "s" && i.str() == "one"
+    }
+    // Whoever does not let us in, and what is no message, ends it.
+    let none: Vec<berth.bus.Message> = []
+    let shut = berth.bus.Line {}
+    assert !shut.feed(std.bytes.of_str("REJECTED EXTERNAL\r\n"), mut none)
+    let odd = berth.bus.Line { greeted: true }
+    assert !odd.feed(std.bytes.of_str("0123456789abcdef"), mut none)
+    assert none.is_empty()
+}
+
+test "the bus is found by its address" {
+    assert berth.bus.place("unix:path=/run/user/7/bus", "/x") == "/run/user/7/bus"
+    assert berth.bus.place("unix:abstract=/y,guid=1;unix:guid=1,path=/tmp/b", "") == "/tmp/b"
+    assert berth.bus.place("", "/run/user/7") == "/run/user/7/bus"
+    assert berth.bus.place("tcp:host=x", "/x") == ""
+}
+
+test "a click turns the window, and the menu shows it or ends berth" {
+    let t = tray()
+    let where = berth.bus.Out.new()
+    where.i32(3)
+    where.i32(4)
+    let (a, asked) = ask(mut t, "org.kde.StatusNotifierItem", "Activate", "ii", where)
+    assert a.kind == berth.bus.ANSWER && a.to == 77 && a.whom == ":1.9"
+        && asked == [berth.tray.Asked.Turn]
+    for (id, what, want) in [
+        (1i32, "clicked", "Show"), (2i32, "clicked", "Quit"), (1i32, "hovered", ""),
+        (10i32, "clicked", "")
+    ] {
+        let o = berth.bus.Out.new()
+        o.i32(id)
+        o.str(what)
+        o.any_str("")
+        o.u32(0u32)
+        let (_, asked) = ask(mut t, "com.canonical.dbusmenu", "Event", "isvu", o)
+        assert (if asked.is_empty() { "" } else { "${asked[0]}" }).contains(want)
+            && asked.is_empty() == want.is_empty()
+    }
+    let (a, _) = ask(mut t, "org.x", "Whatever", "", berth.bus.Out.new())
+    assert a.kind == berth.bus.REFUSAL && a.error.ends_with("UnknownMethod")
+}
+
+test "the menu says what each computer does" {
+    let t = tray()
+    let o = berth.bus.Out.new()
+    o.i32(0)
+    o.i32(-1)
+    o.end(o.begin(4))
+    let (a, _) = ask(mut t, "com.canonical.dbusmenu", "GetLayout", "iias", o)
+    assert a.sign == "u(ia{sv}av)"
+    let i = berth.bus.In.new(a.body.view_of())
+    assert i.u32() == 1
+    i.pad(8)
+    assert i.i32() == 0
+    // The menu's own properties are passed over.
+    let own = i.u32().to_u64()
+    i.pad(8)
+    i.at += own
+    let end = i.u32().to_u64() + i.at
+    let said: Vec<str> = []
+    while i.at < end && !i.wrong {
+        assert i.sign() == "(ia{sv}av)"
+        i.pad(8)
+        let _ = i.i32()
+        let has = i.u32().to_u64()
+        i.pad(8)
+        let to = i.at + has
+        while i.at < to && !i.wrong {
+            i.pad(8)
+            let name = i.str()
+            let kind = i.sign()
+            if kind == "s" { said.push(i.str()) } else {
+                assert kind == "b" && name == "enabled"
+                said.push(if i.u32() == 0 { "off" } else { "on" })
+            }
+        }
+        assert i.u32() == 0
+    }
+    assert !i.wrong && said == [
+        "Open berth", "separator", "This laptop: 0/16", "off", "at__tic: 27/30", "off", "separator",
+        "Quit"
+    ]
+}
+
+test "new words are told once" {
+    let t = tray()
+    t.tell(["This laptop: 0/16", "at_tic: 27/30"])
+    assert sent(mut t).is_empty()
+    t.tell(["This laptop: 1/16"])
+    let got = sent(mut t)
+    assert got.len() == 2 && got[0].name == "NewToolTip" && got[1].name == "LayoutUpdated"
+        && got[0].kind == berth.bus.SIGNAL
+    let o = berth.bus.Out.new()
+    o.str("org.kde.StatusNotifierItem")
+    o.str("ToolTip")
+    let (a, _) = ask(mut t, "org.freedesktop.DBus.Properties", "Get", "ss", o)
+    let i = berth.bus.In.new(a.body.view_of())
+    assert i.sign() == "(sa(iiay)ss)"
+    i.pad(8)
+    assert i.str() == "" && i.u32() == 0
+    i.pad(8)
+    assert i.str() == "berth" && i.str() == "This laptop: 1/16" && !i.wrong
+}
+
+test "berth knows whether anybody shows the icon" {
+    let t = tray()
+    t.begin()
+    let first = sent(mut t)
+    assert first[0].name == "Hello" && first[1].name == "RequestName"
+        && first[first.len() - 1].name == "RegisterStatusNotifierItem"
+    let none: Vec<berth.tray.Asked> = []
+    let good = berth.bus.answer(first[first.len() - 1])
+    t.hear(good, mut none)
+    // The watcher is there; is a panel, too?
+    let next = sent(mut t)
+    assert !t.panel && next.len() == 1 && next[0].name == "Get"
+    let yes = berth.bus.answer(next[0])
+    let o = berth.bus.Out.new()
+    o.sign("b")
+    o.bool(true)
+    yes.with("v", o)
+    t.hear(yes, mut none)
+    assert t.panel
+    for (now, there) in [("", false), (":1.44", true)] {
+        let m = berth.bus.signal(
+            "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameOwnerChanged",
+        )
+        m.who = "org.freedesktop.DBus"
+        let o = berth.bus.Out.new()
+        for w in ["org.kde.StatusNotifierWatcher", "", now.clone()] { o.str(w) }
+        m.with("sss", o)
+        t.hear(m, mut none)
+        assert !t.panel || there
+        // The panel started anew: the icon goes there again.
+        assert (sent(mut t).len() == 1) == there
+    }
+    assert none.is_empty()
+}
+
+test "the mark is whole in every size" {
+    for n in berth.tray.SIZES {
+        let b = berth.tray.mark(n)
+        let wide = n.to_u64()
+        assert b.len() == wide * wide * 4
+        let colours: Vec<u8> = []
+        let empty: Vec<bool> = []
+        for y in 0..wide {
+            let none = true
+            for x in 0..wide {
+                let at = (y * wide + x) * 4
+                if b[at] > 0 {
+                    none = false
+                    if !colours.contains(b[at + 1]) { colours.push(b[at + 1]) }
+                }
+            }
+            empty.push(none)
+        }
+        assert colours.len() == 5
+        // The boxes stand apart: between the rows there is a line of nothing.
+        let gaps: u64 = 0
+        for y in 1..wide { if empty[y] && !empty[y - 1] { gaps += 1 } }
+        assert gaps >= 3
+    }
+}

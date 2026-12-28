@@ -34,13 +34,15 @@ priv fn browse(address: str) needs { std.sys.Process } {
 pub fn wires(s: berth.app.App) -> Vec<i32> {
     let out: Vec<i32> = []
     for x in s.sites { x.feed.wires(mut out) }
-    for a in s.asked { out.push(a.wire.raw) }
+    for a in s.asked { if a.wire.waits() { out.push(a.wire.raw) } }
     out
 }
 
 /// So many milliseconds until berth looks by itself, if no socket wakes it before.
 pub fn pause(s: berth.app.App) -> i64 {
     if !s.leaving.is_empty() || !s.calls.is_empty() { return 40 }
+    // Nobody answered at the socket: that is an answer too, and wakes nobody.
+    for a in s.asked { if !a.wire.waits() { return 40 } }
     for j in s.jobs { if j.run.rests() { return 40 } }
     if s.watched() && !(s.still && s.world.pace == 0) { return 1000 }
     let calm = s.notice is .None
@@ -195,6 +197,10 @@ pub fn turn(
 ) -> bool needs { std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process } {
     clock(mut s)
     let new = false
+    if s.left {
+        s.left = false
+        s.left_at = s.ns
+    }
     if s.dusk {
         s.dusk = false
         let dark = !s.still && s.prefs.mode is .System && night()
@@ -210,7 +216,7 @@ pub fn turn(
             let on = i == s.at || key.is_empty()
             for c in s.prefs.computers { if c.ssh == key && c.connect { on = true } }
             s.sites[i].feed.want(on)
-            s.sites[i].feed.every = if i == s.at { s.prefs.every } else { 0 }
+            s.sites[i].feed.every = if i == s.at && !s.away { s.prefs.every } else { 0 }
             let news: Vec<berth.feed.News> = []
             s.sites[i].feed.wall = s.now_ms
             s.sites[i].feed.turn(s.ns, mut news)
@@ -231,7 +237,7 @@ pub fn turn(
         if s.read_logs {
             let ids = [x.0.clone() for x in s.log_of]
             for i in 0..s.sites.len() {
-                if i != s.at { s.sites[i].feed.end_logs() } else if s.span is .Some(x) {
+                if i != s.at || s.away { s.sites[i].feed.end_logs() } else if s.span is .Some(x) {
                     if s.only >= 0 && s.only < ids.len().to_i64() {
                         s.sites[i].feed.between(s.only.to_u64(), ids[s.only.to_u64()], x.0, x.1)
                     }

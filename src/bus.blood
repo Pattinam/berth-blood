@@ -1,0 +1,430 @@
+/// Just enough D-Bus to be an icon in the tray: messages, there and back. Blood has no package for
+/// it.
+///
+/// Nothing here waits, as in `berth.http`: the window wakes when the bus has something to say.
+namespace berth.bus
+
+pub const CALL: u8 = 1u8
+pub const ANSWER: u8 = 2u8
+pub const REFUSAL: u8 = 3u8
+pub const SIGNAL: u8 = 4u8
+
+/// Nobody waits for an answer; and nobody is to be started for it.
+pub const NO_ANSWER: u8 = 1u8
+const NO_START: u8 = 2u8
+
+/// No message to berth is larger; one that says so is not a message.
+const MOST: u64 = 1048576
+
+/// Values on their way out. Each begins at a multiple of its size.
+pub struct Out {
+    pub b: Vec<u8> = []
+}
+
+pub fn Out.new() -> Out { Out {} }
+
+pub fn Out.pad(mut o: Out, to: u64) { while o.b.len() % to != 0 { o.b.push(0u8) } }
+
+pub fn Out.byte(mut o: Out, n: u8) { o.b.push(n) }
+
+pub fn Out.u32(mut o: Out, n: u32) {
+    o.pad(4)
+    for i in 0..4u32 { o.b.push(((n >> (i * 8)) & 255).to_u8()) }
+}
+
+pub fn Out.i32(mut o: Out, n: i32) {
+    // The same bits: -1 is the largest number.
+    o.u32(if n >= 0 { n.to_u32() } else { 4294967295u32 - (-(n + 1)).to_u32() })
+}
+
+pub fn Out.bool(mut o: Out, yes: bool) { o.u32(if yes { 1u32 } else { 0u32 }) }
+
+pub fn Out.str(mut o: Out, text: str) {
+    o.u32(text.len().to_u32())
+    for b in std.bytes.of_str(text) { o.b.push(b) }
+    o.b.push(0u8)
+}
+
+/// What kind of value comes next.
+pub fn Out.sign(mut o: Out, kind: str) {
+    o.b.push(kind.len().to_u8())
+    for b in std.bytes.of_str(kind) { o.b.push(b) }
+    o.b.push(0u8)
+}
+
+/// Begins a list whose members begin at multiples of `each`. What it gives back is for `end`.
+pub fn Out.begin(mut o: Out, each: u64) -> (u64, u64) {
+    o.u32(0u32)
+    let at = o.b.len() - 4
+    o.pad(each)
+    (at, o.b.len())
+}
+
+pub fn Out.end(mut o: Out, list: (u64, u64)) {
+    let n = o.b.len() - list.1
+    for i in 0..4u64 { o.b[list.0 + i] = ((n >> (i * 8)) & 255).to_u8() }
+}
+
+/// A text as a value of any kind.
+pub fn Out.any_str(mut o: Out, text: str) {
+    o.sign("s")
+    o.str(text)
+}
+
+/// Values that came. Whatever is wrong with them, reading ends well: `wrong` tells.
+pub struct In {
+    pub b: Vec<u8>
+    pub at: u64 = 0
+    pub wrong: bool = false
+}
+
+pub fn In.new(b: [u8]) -> In {
+    let all: Vec<u8> = []
+    for x in b { all.push(x) }
+    In { b: move all }
+}
+
+pub fn In.pad(mut i: In, to: u64) { while i.at % to != 0 { i.at += 1 } }
+
+pub fn In.byte(mut i: In) -> u8 {
+    if i.at >= i.b.len() {
+        i.wrong = true
+        return 0u8
+    }
+    i.at += 1
+    i.b[i.at - 1]
+}
+
+pub fn In.u32(mut i: In) -> u32 {
+    i.pad(4)
+    let n: u32 = 0u32
+    for k in 0..4u32 { n = n | (i.byte().to_u32() << (k * 8)) }
+    n
+}
+
+pub fn In.i32(mut i: In) -> i32 {
+    let n = i.u32()
+    if n <= 2147483647u32 { n.to_i32() } else { -((4294967295u32 - n).to_i32()) - 1 }
+}
+
+priv fn In.text(mut i: In, n: u64) -> str {
+    if i.wrong || i.at + n + 1 > i.b.len() {
+        i.wrong = true
+        return ""
+    }
+    let from = i.at
+    i.at += n + 1
+    (std.text.from_utf8_slice(i.b.view_of()[from..from + n]) ?? "").clone()
+}
+
+pub fn In.str(mut i: In) -> str {
+    let n = i.u32().to_u64()
+    i.text(n)
+}
+
+pub fn In.sign(mut i: In) -> str {
+    let n = i.byte().to_u64()
+    i.text(n)
+}
+
+/// Passes over a value of any kind. berth needs none of those with several parts.
+pub fn In.pass(mut i: In) {
+    match i.sign() {
+        "s" | "o" => { let _ = i.str() }
+        "g" => { let _ = i.sign() }
+        "y" => { let _ = i.byte() }
+        "u" | "i" | "b" => { let _ = i.u32() }
+        "x" | "t" | "d" => {
+            i.pad(8)
+            i.at += 8
+            if i.at > i.b.len() { i.wrong = true }
+        }
+        _ => i.wrong = true
+    }
+}
+
+pub struct Message {
+    pub kind: u8 = 0u8
+    pub flags: u8 = 0u8
+    pub serial: u32 = 0u32
+    pub path: str = ""
+    /// The group of calls that `name` is one of.
+    pub of: str = ""
+    pub name: str = ""
+    pub error: str = ""
+    /// The message this answers.
+    pub to: u32 = 0u32
+    pub whom: str = ""
+    pub who: str = ""
+    /// What the body holds.
+    pub sign: str = ""
+    pub body: Vec<u8> = []
+}
+
+/// A call that starts nobody.
+pub fn call(whom: str, path: str, of: str, name: str) -> Message {
+    Message {
+        kind: CALL
+        flags: NO_START
+        whom: whom.clone()
+        path: path.clone()
+        of: of.clone()
+        name: name.clone()
+    }
+}
+
+pub fn signal(path: str, of: str, name: str) -> Message {
+    Message {
+        kind: SIGNAL, flags: NO_ANSWER, path: path.clone(), of: of.clone(), name: name.clone()
+    }
+}
+
+pub fn answer(m: Message) -> Message {
+    Message { kind: ANSWER, flags: NO_ANSWER, to: m.serial, whom: m.who.clone() }
+}
+
+pub fn refusal(m: Message, error: str) -> Message {
+    Message {
+        kind: REFUSAL, flags: NO_ANSWER, to: m.serial, whom: m.who.clone(), error: error.clone()
+    }
+}
+
+pub fn Message.with(mut m: Message, sign: str, body: Out) {
+    m.sign = sign.clone()
+    m.body = body.b.clone()
+}
+
+/// A part of the head, if there is anything to say in it.
+priv fn part(mut o: Out, code: u8, kind: str, text: str) {
+    if text.is_empty() { return }
+    o.pad(8)
+    o.byte(code)
+    o.sign(kind)
+    if kind == "g" { o.sign(text) } else { o.str(text) }
+}
+
+/// The bytes of a message.
+pub fn Message.pack(m: Message) -> Vec<u8> {
+    let o = Out.new()
+    // Little end first, and the version of the protocol.
+    o.byte('l')
+    o.byte(m.kind)
+    o.byte(m.flags)
+    o.byte(1u8)
+    o.u32(m.body.len().to_u32())
+    o.u32(m.serial)
+    let head = o.begin(8)
+    part(mut o, 1u8, "o", m.path)
+    part(mut o, 2u8, "s", m.of)
+    part(mut o, 3u8, "s", m.name)
+    part(mut o, 4u8, "s", m.error)
+    part(mut o, 6u8, "s", m.whom)
+    part(mut o, 7u8, "s", m.who)
+    part(mut o, 8u8, "g", m.sign)
+    if m.to > 0 {
+        o.pad(8)
+        o.byte(5u8)
+        o.sign("u")
+        o.u32(m.to)
+    }
+    o.end(head)
+    o.pad(8)
+    for b in m.body { o.byte(b) }
+    move o.b
+}
+
+/// How long the message at the start of these bytes is. 0: too little has come to know; -1: this
+/// is no message.
+priv fn whole(b: [u8]) -> i64 {
+    if b.len() < 16 { return 0 }
+    if b[0] != 'l' || b[3] != 1 { return -1 }
+    let i = In.new(b[..16])
+    i.at = 4
+    let body = i.u32().to_u64()
+    i.at = 12
+    let head = i.u32().to_u64()
+    if body > MOST || head > MOST { return -1 }
+    ((16 + head + 7) / 8 * 8 + body).to_i64()
+}
+
+/// Reads one whole message.
+pub fn unpack(b: [u8]) -> Option<Message> {
+    let n = whole(b)
+    if n <= 0 || n.to_u64() > b.len() { return .None }
+    let i = In.new(b[..n.to_u64()])
+    let m = Message { kind: b[1], flags: b[2] }
+    i.at = 4
+    let body = i.u32().to_u64()
+    m.serial = i.u32()
+    let end = i.u32().to_u64() + 16
+    while i.at < end && !i.wrong {
+        i.pad(8)
+        let code = i.byte()
+        let kind = i.sign()
+        match kind {
+            "u" => {
+                let v = i.u32()
+                if code == 5 { m.to = v }
+            }
+            "g" => {
+                let v = i.sign()
+                if code == 8 { m.sign = move v }
+            }
+            "s" | "o" => {
+                let v = i.str()
+                match code {
+                    1u8 => m.path = move v
+                    2u8 => m.of = move v
+                    3u8 => m.name = move v
+                    4u8 => m.error = move v
+                    6u8 => m.whom = move v
+                    7u8 => m.who = move v
+                    _ => ()
+                }
+            }
+            _ => return .None
+        }
+    }
+    if i.wrong { return .None }
+    for x in b[n.to_u64() - body..n.to_u64()] { m.body.push(x) }
+    .Some(move m)
+}
+
+/// The connection. `raw` is -1 when there is none.
+pub struct Line {
+    pub raw: i32 = -1
+    /// Came, and not yet read.
+    came: Vec<u8> = []
+    going: Vec<u8> = []
+    /// The bus has let us in.
+    pub greeted: bool = false
+    last: u32 = 0u32
+}
+
+/// Where the session's bus is; empty: at no place that berth can reach.
+pub fn place(address: str, folder: str) -> str {
+    for one in address.split(";") {
+        if one.starts_with("unix:") {
+            let rest = one[5..].clone()
+            for part in rest.split(",") {
+                if part.starts_with("path=") { return part[5..].clone() }
+            }
+        }
+    }
+    if address.is_empty() && !folder.is_empty() { "$folder/bus" } else { "" }
+}
+
+/// Goes to the bus and says who we are; the bus asks the system whether it is true.
+pub fn Line.open(place: str) -> Line needs { std.sys.Unix, std.sys.Net } {
+    let l = Line {}
+    if place.is_empty() { return move l }
+    let got = try std.sys.Unix.connect(place)
+    match move got {
+        .Err(_) => ()
+        .Ok(fd) => {
+            let free = try {
+                std.sys.Net.set_nonblocking(fd, true)?
+                true
+            } catch { _ => false }
+            l.raw = std.os.into_raw(move fd)
+            if !free { l.shut() }
+        }
+    }
+    // All at once, without waiting for each answer, as systemd does it.
+    l.going.push(0u8)
+    for b in std.bytes.of_str("AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n") { l.going.push(b) }
+    move l
+}
+
+pub fn Line.shut(mut l: Line) needs { std.sys.Net } {
+    berth.http.close(l.raw)
+    l.raw = -1
+}
+
+/// Puts a message in the queue; its number, for the answer.
+pub fn Line.post(mut l: Line, move m: Message) -> u32 {
+    l.last += 1u32
+    m.serial = l.last
+    for b in m.pack() { l.going.push(b) }
+    l.last
+}
+
+/// Sends what waits, as much as is taken now.
+pub fn Line.flush(mut l: Line) needs { std.sys.Net } {
+    if l.raw < 0 || l.going.is_empty() { return }
+    let all = std.bytes.Bytes.from_vec(std.mem.take(mut l.going))
+    let fd = std.os.from_raw(l.raw)
+    let sent: u64 = 0
+    let lost = false
+    while sent < all.len() {
+        let n: i64 = try {
+            std.sys.Net.send_from(fd, all, sent)?.to_i64()
+        } catch { e =>
+            if e.kind is .WouldBlock { 0 } else { -1 }
+        }
+        if n < 0 { lost = true }
+        if n <= 0 { break }
+        sent += n.to_u64()
+    }
+    let _ = std.os.into_raw(move fd)
+    if lost { l.shut() } else { for b in all.view_of()[sent..] { l.going.push(b) } }
+}
+
+/// Something is still to be sent.
+pub fn Line.waits(l: Line) -> bool { l.raw >= 0 && !l.going.is_empty() }
+
+/// Takes in bytes, and gives back the messages that are whole; false: this is no bus.
+pub fn Line.feed(mut l: Line, more: [u8], mut out: Vec<Message>) -> bool {
+    for b in more { l.came.push(b) }
+    let at: u64 = 0
+    while !l.greeted {
+        let end = at
+        while end < l.came.len() && l.came[end] != '\n' { end += 1 }
+        if end == l.came.len() { break }
+        let word = std.text.from_utf8_slice(l.came.view_of()[at..end]) ?? ""
+        if word.starts_with("OK") {
+            l.greeted = true
+        } else if !word.starts_with("DATA") {
+            return false
+        }
+        at = end + 1
+    }
+    while l.greeted {
+        let n = whole(l.came.view_of()[at..])
+        if n < 0 { return false }
+        if n == 0 || at + n.to_u64() > l.came.len() { break }
+        // One that cannot be read is passed over: its length is known.
+        if unpack(l.came.view_of()[at..at + n.to_u64()]) is .Some(m) { out.push(m.clone()) }
+        at += n.to_u64()
+    }
+    let rest: Vec<u8> = []
+    for b in l.came.view_of()[at..] { rest.push(b) }
+    l.came = move rest
+    true
+}
+
+/// Takes what has come.
+pub fn Line.pump(mut l: Line) -> Vec<Message> needs { std.sys.Net } {
+    let out: Vec<Message> = []
+    if l.raw < 0 { return move out }
+    let fd = std.os.from_raw(l.raw)
+    let some = std.bytes.Bytes.with_capacity(16384)
+    let good = true
+    for _ in 0..16u64 {
+        some.clear()
+        let n: i64 = try {
+            std.sys.Net.recv(fd, mut some)?.to_i64()
+        } catch { e =>
+            if e.kind is .WouldBlock { -1 } else { 0 }
+        }
+        if n < 0 { break }
+        good = n > 0 && l.feed(some.view_of(), mut out)
+        if !good { break }
+    }
+    let _ = std.os.into_raw(move fd)
+    if !good { l.shut() }
+    move out
+}
+
+/// What waits to be sent, for a test in the place of the bus.
+pub fn Line.take(mut l: Line) -> Vec<u8> { std.mem.take(mut l.going) }

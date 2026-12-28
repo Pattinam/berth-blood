@@ -36,3 +36,11 @@ test "a stream is taken line by line" {
     assert w.line() == .Some(std.bytes.of_str("two"))
     assert w.line() is .None
 }
+
+test "a finished answer wakes nobody" {
+    let w = berth.http.Wire.new(7)
+    w.feed(std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\no"))
+    assert w.waits()
+    w.feed(std.bytes.of_str("k"))
+    assert w.over && !w.waits() && !berth.http.Wire.new(-1).waits()
+}

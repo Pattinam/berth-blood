@@ -80,6 +80,9 @@ pub fn Wire.pump(mut w: Wire) needs { std.sys.Net } {
     let _ = std.os.into_raw(move fd)
 }
 
+/// More may come. A connection that has ended would wake whoever waits for it again and again.
+pub fn Wire.waits(w: Wire) -> bool { w.raw >= 0 && !w.over }
+
 /// The other end closed the connection.
 pub fn Wire.ended(mut w: Wire) {
     if !w.over {

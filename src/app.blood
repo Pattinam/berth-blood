@@ -402,12 +402,20 @@ pub struct App {
     pub open: str = ""
     pub folder: str = ""
     pub terminal: Option<(str, Vec<str>)> = .None
-    pub close: bool = false
+    /// berth goes on without its window; and comes back at once, for the desktop to put it in
+    /// front.
+    pub away: bool = false
+    pub back: bool = false
+    /// Something shows the icon in the tray.
+    pub panel: bool = false
+    /// Another window has just come to the front; and when that was.
+    pub left: bool = false
+    pub left_at: u64 = 0
     pub copy: str = ""
     pub ready: bool = true
     /// The desktop may have become dark or light.
     pub dusk: bool = false
-    priv focused: bool = true
+    pub focused: bool = true
     /// Links to computers that are no longer in the settings, on their way out.
     pub leaving: Vec<berth.feed.Feed> = []
 }
@@ -1045,13 +1053,14 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if !(msg is .Ready | .Demo | .Size { .. }) { s.g_at = 0 }
     match move msg {
         .Quit => cmds.quit()
-        .CloseWindow => s.close = true
+        .CloseWindow => if s.stays() { s.goes_away() } else { cmds.quit() }
         .Ready => s.ready = true
         .Demo => berth.demo.goes_on(mut s)
         .Size { w, h, focused } => {
             s.w = w
             s.h = h
             if focused && !s.focused { s.dusk = true }
+            if s.focused && !focused { s.left = true }
             s.focused = focused
             s.seen.window = "[$w,$h,false]"
             if s.slide > 0 { s.show_chosen() }

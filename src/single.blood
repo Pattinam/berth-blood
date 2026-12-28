@@ -1,0 +1,172 @@
+/// One berth at a time: a second one asks the first to show itself, and ends. The same as
+/// `rust/src/single.rs`, with names of its own, so that both versions can run side by side.
+///
+/// Whoever holds the lock on a file in the user's runtime folder is the first, and listens at a
+/// socket beside it. The system lets go of the lock however a program ends, so nothing is left
+/// standing in the way after a crash.
+namespace berth.single
+
+/// How long a first one that starts or ends just now is waited for.
+const PATIENCE: u64 = 3_000_000_000
+/// So long somebody at the door has to say what they want.
+const MANNERS: u64 = 1_000_000_000
+
+pub struct Guest {
+    raw: i32
+    since: u64
+    said: Vec<u8> = []
+}
+
+/// Held by the first one as long as it runs.
+pub struct Door {
+    /// The file with the lock, and the socket; -1: there is no place to agree on them.
+    lock: i32 = -1
+    raw: i32 = -1
+    guests: Vec<Guest> = []
+}
+
+pub enum Start {
+    First { door: Door }
+    /// Another one runs, and has shown itself, if it could.
+    Second { heard: bool }
+}
+
+pub fn start(
+    name: str
+) -> Start needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let folder = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    // Without a place to agree on it: better two than none.
+    if !folder.starts_with("/") { return .First { door: Door {} } }
+    start_in(folder, name, PATIENCE)
+}
+
+pub fn start_in(
+    folder: str, name: str, patience: u64,
+) -> Start needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let socket = "$folder/$name.sock"
+    let until = std.sys.Clock.now() + patience
+    loop {
+        let file = try std.sys.Fs.open("$folder/$name.lock", .ReadWriteCreateNoFollow)
+        match move file {
+            .Err(_) => return .First { door: Door {} }
+            .Ok(fd) => {
+                let ours = try {
+                    std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+                    true
+                } catch { _ => false }
+                if ours {
+                    // Nobody listens there any more: we have the lock.
+                    std.sys.Fs.remove(socket) ?? ()
+                    return .First {
+                        door: Door { lock: std.os.into_raw(move fd), raw: listen(socket) }
+                    }
+                }
+                std.sys.Fs.close(move fd) ?? ()
+            }
+        }
+        if knock(socket) { return .Second { heard: true } }
+        if std.sys.Clock.now() > until { return .Second { heard: false } }
+        std.sys.Clock.sleep(std.time.millis(30))
+    }
+}
+
+priv fn listen(socket: str) -> i32 needs { std.sys.Unix, std.sys.Net } {
+    let got = try std.sys.Unix.listen_with_mode(socket, 8, 384u32)
+    match move got {
+        .Err(_) => -1
+        .Ok(fd) => {
+            let _ = try std.sys.Net.set_nonblocking(fd, true)
+            std.os.into_raw(move fd)
+        }
+    }
+}
+
+/// Asks the first one to show itself. Whether it said yes.
+priv fn knock(socket: str) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let got = try std.sys.Unix.connect(socket)
+    match move got {
+        .Err(_) => false
+        .Ok(fd) => {
+            let said = std.bytes.Bytes.with_capacity(64)
+            let until = std.sys.Clock.now() + MANNERS
+            let open = try {
+                std.sys.Net.set_nonblocking(fd, true)?
+                std.sys.Net.send(fd, std.bytes.of_str("show \n"))?
+                true
+            } catch { _ => false }
+            while open && said.len() < 3 && std.sys.Clock.now() < until {
+                let n: i64 = try {
+                    std.sys.Net.recv(fd, mut said)?.to_i64()
+                } catch { e =>
+                    if e.kind is .WouldBlock { -1 } else { 0 }
+                }
+                if n == 0 { open = false }
+                if n < 0 { std.sys.Clock.sleep(std.time.millis(2)) }
+            }
+            std.sys.Net.close(move fd) ?? ()
+            (said.to_str() ?? "") == "yes"
+        }
+    }
+}
+
+/// The sockets that wake berth when somebody comes.
+pub fn Door.wires(d: Door, mut out: Vec<i32>) {
+    if d.raw >= 0 { out.push(d.raw) }
+    for g in d.guests { out.push(g.raw) }
+}
+
+/// Lets in who has come. Whether one of them wants to see berth.
+pub fn Door.turn(mut d: Door, now: u64) -> bool needs { std.sys.Unix, std.sys.Net } {
+    if d.raw < 0 { return false }
+    let fd = std.os.from_raw(d.raw)
+    for _ in 0..8u64 {
+        let got = try std.sys.Unix.accept(fd)
+        match move got {
+            .Err(_) => break
+            .Ok(one) => {
+                let _ = try std.sys.Net.set_nonblocking(one, true)
+                d.guests.push(Guest { raw: std.os.into_raw(move one), since: now })
+            }
+        }
+    }
+    let _ = std.os.into_raw(move fd)
+    let show = false
+    let i: u64 = 0
+    while i < d.guests.len() {
+        let one = std.os.from_raw(d.guests[i].raw)
+        let some = std.bytes.Bytes.with_capacity(4096)
+        let n: i64 = try {
+            std.sys.Net.recv(one, mut some)?.to_i64()
+        } catch { e =>
+            if e.kind is .WouldBlock { -1 } else { 0 }
+        }
+        for b in some.view_of() { d.guests[i].said.push(b) }
+        let line = std.text.from_utf8_slice(d.guests[i].said.view_of()) ?? ""
+        let whole = line.contains("\n")
+        if whole && line.starts_with("show ") {
+            show = true
+            let _ = try std.sys.Net.send(one, std.bytes.of_str("yes"))
+        }
+        let done = whole || n == 0 || d.guests[i].said.len() > 4096
+            || now > d.guests[i].since + MANNERS
+        if done {
+            std.sys.Net.close(move one) ?? ()
+            let _ = d.guests.remove(i) ?? break
+        } else {
+            let _ = std.os.into_raw(move one)
+            i += 1
+        }
+    }
+    show
+}
+
+pub fn Door.shut(mut d: Door) needs { std.sys.Net } {
+    for g in d.guests { berth.http.close(g.raw) }
+    d.guests = []
+    berth.http.close(d.raw)
+    berth.http.close(d.lock)
+    d.raw = -1
+    d.lock = -1
+}
+
+pub fn Door.listens(d: Door) -> bool { d.lock >= 0 && d.raw >= 0 }

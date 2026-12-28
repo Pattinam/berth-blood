@@ -1,0 +1,74 @@
+/// The window goes and comes, and there is one berth at a time.
+namespace berth.home_tests
+
+test "a click puts away only what is in front" {
+    let d = berth.app_tests.Desk.new()
+    d.s.panel = true
+    d.s.focused = true
+    d.s.turn_window()
+    assert d.s.away && !d.s.back
+    d.s.turn_window()
+    assert !d.s.away
+    // The panel took the keys as it was clicked.
+    d.s.focused = false
+    d.s.left_at = d.s.ns - 50_000_000
+    d.s.turn_window()
+    assert d.s.away && !d.s.back
+    d.s.show_window()
+    // Behind another window: it goes, only to come back in front.
+    d.s.focused = false
+    d.s.left_at = d.s.ns - 3_000_000_000
+    d.s.turn_window()
+    assert d.s.away && d.s.back
+    d.s.comes_back()
+    assert !d.s.away && !d.s.back
+    d.s.focused = true
+    d.s.show_window()
+    assert !d.s.away
+}
+
+test "berth never hides where nobody shows its icon" {
+    for (tray, panel, stays) in [
+        (berth.prefs.Tray.Never, true, false), (berth.prefs.Tray.Closed, true, true),
+        (berth.prefs.Tray.Both, true, true), (berth.prefs.Tray.Both, false, false)
+    ] {
+        let d = berth.app_tests.Desk.new()
+        d.s.prefs.tray = tray
+        d.s.panel = panel
+        assert d.s.stays() == stays
+        d.send(.CloseWindow)
+        assert d.s.away == stays
+    }
+}
+
+test "what each computer does is said in short" {
+    let d = berth.app_tests.Desk.new()
+    assert d.s.in_short() == ["This laptop: 7/11", "attic: 5/5"]
+}
+
+test "the second shows the first and ends" {
+    provide { std.sys.Host } {
+        let me = std.sys.Fs.read_link("/proc/self") ?? "0"
+        let folder = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/berth-single-$me"
+        assert (try std.sys.Fs.create_dir(folder)) is .Ok(_)
+        let soon: u64 = 200_000_000
+        // What a crash has left is no hindrance.
+        assert (try std.sys.Fs.write("$folder/b.sock", std.bytes.of_str(""))) is .Ok(_)
+        let door = match berth.single.start_in(folder, "b", soon) {
+            .First { door } => move door
+            .Second { .. } => {
+                assert false
+                return
+            }
+        }
+        assert door.listens()
+        // Nobody opens: the first one is only busy, and the second gives way.
+        assert berth.single.start_in(folder, "b", soon) is .Second { heard: false }
+        assert door.turn(std.sys.Clock.now())
+        // The demo is another program.
+        assert berth.single.start_in(folder, "b-demo", soon) is .First { .. }
+        door.shut()
+        assert berth.single.start_in(folder, "b", soon) is .First { .. }
+        let _ = try std.sys.Fs.remove_tree(folder)
+    }
+}
