@@ -1,6 +1,6 @@
 /// The icon in the desktop's tray, by D-Bus (StatusNotifierItem): KDE has a place for it, GNOME
-/// with its AppIndicator extension, Waybar and others. The same as `rust/src/tray.rs`, but there a
-/// crate speaks to the bus, and here berth does.
+/// with its AppIndicator extension, Waybar and others. The same as in Rust (`src/tray.rs`), but
+/// there a crate speaks to the bus, and here berth does.
 namespace berth.tray
 
 const BUS: str = "org.freedesktop.DBus"
@@ -24,7 +24,7 @@ const SAID: i32 = 10
 
 pub struct Tray {
     pub line: berth.bus.Line = berth.bus.Line {}
-    id: str = "berth"
+    id: str = "berth-blood"
     /// Its own name on the bus.
     name: str = ""
     /// What each computer does, in words.
@@ -110,8 +110,8 @@ pub fn Tray.tell(mut t: Tray, lines: Vec<str>) {
     let _ = t.line.post(move m)
 }
 
-/// berth's mark without its tile, `n` dots wide: as `assets/desktop/berth.svg`, with a quay that is
-/// seen on a dark panel and on a light one. Each dot is alpha, red, green, blue.
+/// berth's mark without its tile, `n` dots wide: as `assets/desktop/berth-blood.svg`, with a quay
+/// that is seen on a dark panel and on a light one. Each dot is alpha, red, green, blue.
 pub fn mark(n: i32) -> Vec<u8> {
     let parts: [([f32; 4], [u8; 3]); 5] = [
         ([0.0, 0.0, 7.0, 5.0], [208u8, 134u8, 32u8]),
@@ -186,7 +186,7 @@ priv fn Tray.property(t: Tray, of: str, name: str, mut o: berth.bus.Out) -> bool
     match name {
         "Category" => o.any_str("ApplicationStatus")
         "Id" => o.any_str(t.id)
-        "Title" => o.any_str("berth")
+        "Title" => o.any_str("berth (Blood)")
         "Status" => o.any_str("Active")
         "IconName" | "IconThemePath" => o.any_str("")
         "WindowId" => {

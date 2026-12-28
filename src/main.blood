@@ -10,7 +10,7 @@ pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.Host } {
         let args = std.os.args()
         if args.contains("--version") {
-            std.sys.Stdio.eprintln("berth $VERSION")
+            std.sys.Stdio.eprintln("berth-blood $VERSION")
             return 0u8
         }
         let demo = args.contains("--demo")
@@ -24,7 +24,7 @@ pub fn main() -> u8 {
                 return if heard { 0u8 } else { 1u8 }
             }
         }
-        // `BERTH_TIMES=1 berth` tells how long it took to be there.
+        // `BERTH_TIMES=1 berth-blood` tells how long it took to be there.
         let times = std.sys.Env.var("BERTH_TIMES") is .Some(_)
         let files = if demo { berth.prefs.Files {} } else { berth.prefs.Files.own() }
         let (prefs, wrong) = if demo { (berth.demo.prefs(), "") } else { files.prefs() }
@@ -45,14 +45,19 @@ pub fn main() -> u8 {
     }
 }
 
-/// The folder of the letters, which are shared with the version in Rust: beside the program,
-/// wherever it is started from.
+/// The folder of the letters: beside the program as it is built, or where it is installed, wherever
+/// it is started from.
 priv fn letters() -> str needs { std.sys.Env, std.sys.Fs } {
     if std.sys.Env.var("BERTH_FONTS") is .Some(set) { return set.clone() }
     let me = std.sys.Fs.read_link("/proc/self/exe") ?? "berth"
     let end: u64 = 0
     for i in 0..me.len() { if me.byte(i) == '/' { end = i + 1 } }
-    "${me[..end]}../rust/assets/fonts"
+    let built = "${me[..end]}assets/fonts"
+    if (std.sys.Fs.exists(built) ?? false) {
+        built
+    } else {
+        "${me[..end]}../share/berth-blood/fonts"
+    }
 }
 
 /// The window, until berth is told to end.
@@ -78,7 +83,7 @@ pub fn run(
     while r.next(mut s, |s, mut sh| {
         // What is not named here is closed.
         if s.away { return }
-        sh.window_with(.Main, "berth", ui.app.WindowSpec {
+        sh.window_with(.Main, "berth (Blood)", ui.app.WindowSpec {
             kind: .Standard {
                 initial_size: ui.app.Size { w: size.0, h: size.1 }
                 min: .Some(ui.app.Size { w: 940.0, h: 600.0 })

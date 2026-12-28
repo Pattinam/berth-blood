@@ -1,5 +1,5 @@
 /// The window, and what stays of berth without it: its links to the computers, what it is doing,
-/// and the icon in the tray. As `rust/src/home.rs`.
+/// and the icon in the tray. As in Rust (`src/home.rs`).
 ///
 /// Two things `ui` has no way to do on Linux. It never hears that a window was minimised, so berth
 /// goes into the tray only when it is closed. And it cannot bring a window to the front: berth then

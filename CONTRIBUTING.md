@@ -1,0 +1,26 @@
+# Working on berth in Blood
+
+What berth does is decided in [berth](https://github.com/carun/berth) and its `DESIGN.md`; this version follows it.
+A change to how it behaves belongs there first. Here belong faults of this version, and what Blood can do better.
+
+## Where things are
+- `main.blood` opens the window; `app.blood` holds what berth knows and what every key does (`App.on`).
+- `outside.blood` alone talks to the world, between two pictures: sockets, SSH, shells, files. `App` only asks.
+- `feed.blood` reads a computer's Podman, `act.blood` starts and stops, `quadlet.blood` knows units of systemd.
+- `view.blood`, `page.blood`, `opened.blood`, `sheet.blood` draw. `theme.blood` has the colours.
+- `demo.blood` invents two computers, for `--demo`, the tests and the pictures.
+
+## Before a change is sent
+- `tools/blood-local.sh` builds, tests and measures with wgpu-native in your home folder, without `sudo`.
+  Name the tests you want (`test berth.app_tests berth.act_tests`): all of the workspace at once needs over 8 GB.
+- `check` finds one fault that is not ours, in Blood's own `guide_tests.blood`.
+- Actions are tried only on containers that nobody needs:
+  `tools/test-podman.sh tools/blood-local.sh test berth.real_tests` makes a throwaway Podman,
+  `tools/test-computer.sh tools/blood-local.sh test berth.quadlet_tests` a throwaway computer with systemd and SSH.
+- `tools/desktop.sh` runs berth in a desktop that nobody sees, presses keys in it and takes pictures.
+- `tools/blood-local.sh shots` makes a program that opens the demo with one thing open.
+- `tools/icons-to-blood.py` turns `assets/icons` into strokes.
+- No real project, computer or person in code, tests, pictures or commits.
+
+End commits with `Signed-off-by:` (`git commit -s`): it says that you may give the change away under Apache 2.0
+([DCO](https://developercertificate.org)).

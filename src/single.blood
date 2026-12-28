@@ -1,5 +1,6 @@
 /// One berth at a time: a second one asks the first to show itself, and ends. The same as
-/// `rust/src/single.rs`, with names of its own, so that both versions can run side by side.
+/// berth in Rust (`src/single.rs`), with names of its own, so that both versions can run side by
+/// side.
 ///
 /// Whoever holds the lock on a file in the user's runtime folder is the first, and listens at a
 /// socket beside it. The system lets go of the lock however a program ends, so nothing is left

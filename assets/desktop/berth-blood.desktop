@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=berth (Blood)
+GenericName=Containers
+Comment=Podman containers by project, on this computer and others
+Exec=berth-blood
+Icon=berth-blood
+Terminal=false
+StartupNotify=true
+SingleMainWindow=true
+Categories=Development;
+Keywords=podman;container;compose;image;volume;docker;

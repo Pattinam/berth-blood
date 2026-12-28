@@ -1,5 +1,5 @@
 /// The demo with one thing open, for pictures: `tools/blood-local.sh shots`, then
-/// `blood/berth-shots finder|settings|figures|usage|computers|keys|about|dark|attic|boxes|compact`.
+/// `./berth-shots finder|settings|figures|usage|computers|keys|about|dark|attic|boxes|compact`.
 namespace berth.shots
 
 pub fn main() {

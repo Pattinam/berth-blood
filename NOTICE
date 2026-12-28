@@ -1,0 +1,16 @@
+berth-blood: berth in Blood
+Copyright 2026 Arun
+
+Licensed under the Apache License, Version 2.0 (see LICENSE). It comes WITHOUT ANY WARRANTY.
+
+Parts of the window (named at the top of each file that holds them) come from BoltTorrent 2.4.1
+(https://github.com/Piwqust/BoltTorrent/tree/v2.4.1), Copyright 2026 Piwqust, licensed under the
+Apache License, Version 2.0, and were changed for berth. That is its last version under this license; the
+later ones are under the GPL. berth is not BoltTorrent, and uses neither its name nor its logo.
+
+Fonts: Archivo, Copyright 2020 The Archivo Project Authors, cut to still weights by tools/cut-fonts.py of berth;
+Commit Mono, Copyright 2023 Commit Mono authors. Both under the SIL Open Font License 1.1
+(assets/fonts/LICENSE.txt).
+Icons: with icons, MIT (assets/icons/LICENSE.txt). chevron-left is their
+chevron-right, mirrored. Berth's own are: laptop, tower, cap-close,
+cap-max, cap-min, cap-restore, play, stop, pause, trash, terminal, folder, lock, more, disk, save and pulse.

@@ -1,5 +1,4 @@
-/// Written by tools/icons-to-blood.py from rust/assets/icons (the with icons set, MIT). Do not
-/// edit.
+/// Written by tools/icons-to-blood.py from assets/icons (the with icons set, MIT). Do not edit.
 namespace berth.icons
 
 pub const NAMES: [str; 52] = [

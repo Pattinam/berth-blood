@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- berth's mark: four boxes on a quay. SPDX-License-Identifier: Apache-2.0 -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#e4e9ec"/>
+  <g transform="translate(9.5 16.3) scale(1.875)">
+    <rect width="7" height="5" rx="1" fill="#c47a12"/>
+    <rect x="8.5" width="7" height="5" rx="1" fill="#1f8069"/>
+    <rect y="6.5" width="15.5" height="5" rx="1" fill="#2468b4"/>
+    <rect x="17" y="6.5" width="7" height="5" rx="1" fill="#8b4c94"/>
+    <rect y="13.5" width="24" height="2" rx="1" fill="#142126"/>
+  </g>
+</svg>
