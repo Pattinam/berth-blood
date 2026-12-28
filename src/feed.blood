@@ -144,7 +144,10 @@ priv fn Feed.read_log(
 pub fn Feed.follow(mut f: Feed, ids: Vec<str>, last: u64) needs { std.sys.Unix, std.sys.Net } {
     f.end_logs()
     if f.socket.is_empty() { return }
-    for i in 0..ids.len() { f.read_log(i, ids[i], "follow=true&tail=$last", last, "") }
+    // An empty one has no container, and its place is kept.
+    for i in 0..ids.len() {
+        if !ids[i].is_empty() { f.read_log(i, ids[i], "follow=true&tail=$last", last, "") }
+    }
 }
 
 /// What one container wrote between two moments, in milliseconds since 1970. Podman goes by whole
@@ -153,7 +156,7 @@ pub fn Feed.between(
     mut f: Feed, who: u64, id: str, from: i64, to: i64,
 ) needs { std.sys.Unix, std.sys.Net } {
     f.end_logs()
-    if !f.socket.is_empty() {
+    if !f.socket.is_empty() && !id.is_empty() {
         f.read_log(who, id, "since=${from / 1000}&until=${to / 1000 + 1}&tail=5000", 0, "")
     }
 }

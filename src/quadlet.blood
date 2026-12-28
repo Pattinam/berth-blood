@@ -1,0 +1,580 @@
+/// Quadlet: containers that belong to systemd, by files such as `web.container`.
+///
+/// systemd takes such a container away when it stops, and brings back at once what someone else has
+/// stopped. So these are started and stopped by systemd, and what does not run is known by its
+/// file.
+///
+/// All of it is asked in a shell, here or through SSH, by `berth.asks`: systemd listens on no
+/// socket for others. The scripts are those of the version in Rust. They have no two backslashes
+/// together and no backslash before a quote: a login shell may be fish, which reads them
+/// differently.
+namespace berth.quadlet
+
+/// What a file makes.
+@derive(Copy, Eq, Show)
+pub enum Makes { Container, Pod, Volume, Network, Image, Build, Kube }
+
+const KINDS: [(str, Makes, str); 7] = [
+    ("container", .Container, ""), ("pod", .Pod, "-pod"), ("volume", .Volume, "-volume"),
+    ("network", .Network, "-network"),
+    ("image", .Image, "-image"), ("build", .Build, "-build"), ("kube", .Kube, ""),
+]
+
+/// The part of the file that is about the thing itself, and the key of its name.
+priv fn part(m: Makes) -> (str, str) {
+    match m {
+        .Container => ("Container", "ContainerName")
+        .Pod => ("Pod", "PodName")
+        .Volume => ("Volume", "VolumeName")
+        .Network => ("Network", "NetworkName")
+        .Image => ("Image", "Image")
+        .Build => ("Build", "ImageTag")
+        .Kube => ("Kube", "Yaml")
+    }
+}
+
+/// Before and after the last dot.
+priv fn cut(file: str) -> (str, str) {
+    let at: i64 = -1
+    for i in 0..file.len() { if file.byte(i) == '.' { at = i.to_i64() } }
+    if at < 0 {
+        (file.clone(), "")
+    } else {
+        (file[..at.to_u64()].clone(), file[at.to_u64() + 1..].clone())
+    }
+}
+
+priv fn kind(file: str) -> Option<(Makes, str)> {
+    let end = cut(file).1
+    for k in KINDS { if k.0 == end { return .Some((k.1, k.2.clone())) } }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Now {
+    Up
+    /// On its way up or down.
+    Moving
+    Down
+    Failed
+}
+
+/// One file, and what systemd says of it.
+@derive(Eq)
+pub struct Unit {
+    pub path: str
+    /// `web.container`
+    pub file: str
+    pub makes: Makes
+    /// `web.service`
+    pub service: str = ""
+    pub text: str
+    /// The folder of units that it is in, whose files Quadlet reads together.
+    pub root: str = ""
+    /// It is the user's own; the others only an administrator can change.
+    pub own: bool = false
+    /// A number that is another when the file is.
+    pub mark: str = ""
+    /// Seconds since 1970.
+    pub changed: i64 = 0
+    /// So many more files change it: `web.container.d/*.conf`.
+    pub more: u64 = 0
+    pub now: Now = .Down
+    /// Its last end was with this error.
+    pub exit: i64 = 0
+    pub ended: i64 = 0
+    /// systemd knows it.
+    pub known: bool = false
+    /// systemd has read an older one of this file.
+    pub old: bool = false
+}
+
+// ---- what is written in it ----------------------------------------------------------------------
+
+/// The values of a key, in their order. A line that ends with a backslash goes on in the next.
+priv fn values(text: str, part: str, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let within = false
+    let long = ""
+    for l in text.lines() {
+        let line = l.trim().clone()
+        if line.starts_with("#") || line.starts_with(";") { continue }
+        if !long.is_empty() { line = "$long $line" }
+        long = ""
+        if line.ends_with("\\") {
+            long = line[..line.len() - 1].trim().clone()
+            continue
+        }
+        if line.starts_with("[") && line.ends_with("]") {
+            within = line == "[$part]"
+            continue
+        }
+        if !within { continue }
+        let .Ok(at) = try line.find("=") else { continue }
+        if line[..at].trim() != name { continue }
+        let value = line[at + 1..].trim().clone()
+        // An empty one takes back those before it.
+        if value.is_empty() { out = [] } else { out.push(move value) }
+    }
+    out
+}
+
+pub fn Unit.stem(u: Unit) -> str { cut(u.file).0 }
+
+priv fn Unit.last(u: Unit, part: str, name: str) -> str {
+    let all = values(u.text, part, name)
+    // The two that people use in names.
+    if all.is_empty() {
+        ""
+    } else {
+        all[all.len() - 1].replace("%p", u.stem()).replace("%N", u.stem())
+    }
+}
+
+/// What Podman calls the thing that it makes.
+pub fn Unit.called(u: Unit) -> str {
+    let (of, name) = part(u.makes)
+    let own = u.last(of, name)
+    if own.is_empty() { "systemd-${u.stem()}" } else { own }
+}
+
+pub fn Unit.image(u: Unit) -> str { u.last("Container", "Image") }
+
+/// systemd starts it by itself.
+pub fn Unit.by_itself(u: Unit) -> bool {
+    for k in ["WantedBy", "RequiredBy", "UpheldBy"] {
+        if !values(u.text, "Install", k).is_empty() { return true }
+    }
+    false
+}
+
+/// One file for many: `web@.container`.
+priv fn Unit.pattern(u: Unit) -> bool { u.stem().ends_with("@") }
+
+/// The other files that it names.
+pub fn Unit.names(u: Unit, all: Vec<Unit>) -> Vec<Unit> {
+    let words: Vec<str> = []
+    for l in u.text.lines() {
+        let line = l.trim()
+        if line.starts_with("#") || line.starts_with(";") { continue }
+        for w in line.replace(
+            "=", " ",
+        ).replace(":", " ").replace(",", " ").replace("\t", " ").split(" ") {
+            if !w.is_empty() { words.push(w.clone()) }
+        }
+    }
+    [o.clone() for o in all if o.path != u.path && words.contains(o.file)]
+}
+
+/// What Podman calls something that a unit names: by the unit that makes it, or by itself. Empty:
+/// it is a folder, or another container's.
+priv fn named(word: str, all: Vec<Unit>) -> str {
+    let name = word.split(":")[0].clone()
+    for c in ["/", ".", "%", "~"] { if name.starts_with(c) { return "" } }
+    if name.is_empty() { return "" }
+    match kind(name) {
+        .Some(k) if k.0 is .Container => ""
+        .Some(k) if k.0 is .Volume | .Network | .Pod => {
+            for u in all { if u.file == name { return u.called() } }
+            "systemd-${cut(name).0}"
+        }
+        _ => name
+    }
+}
+
+priv fn all_named(words: Vec<str>, all: Vec<Unit>) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in words {
+        let n = named(w, all)
+        if !n.is_empty() { out.push(move n) }
+    }
+    out
+}
+
+/// The volumes of a unit's container, by their names.
+pub fn volumes(u: Unit, all: Vec<Unit>) -> Vec<str> {
+    all_named([v.clone() for v in values(u.text, "Container", "Volume") if v.contains(":")], all)
+}
+
+// ---- beside what Podman lists -------------------------------------------------------------------
+
+/// The unit of a container that is not there, by the id that we give it.
+pub fn unit_in(id: str) -> str { if id.starts_with("unit:") { id[5..].clone() } else { "" } }
+
+/// The containers that units would make, and that are not there: stopped ones, as anyone would say.
+pub fn missing(all: Vec<Unit>, there: Vec<berth.podman.Container>) -> Vec<berth.podman.Container> {
+    let out: Vec<berth.podman.Container> = []
+    for u in all {
+        if !(u.makes is .Container) || u.pattern() { continue }
+        let name = u.called()
+        let is = false
+        for c in there { if c.unit == u.service || c.name == name { is = true } }
+        if is { continue }
+        out.push(berth.podman.Container {
+            id: "unit:${u.service}"
+            name: move name
+            image: u.image()
+            state: if u.now is .Moving { .Moving } else { .Stopped }
+            ended: u.ended
+            exit: if u.now is .Failed { std.num.max(u.exit, 1) } else { 0 }
+            networks: all_named(values(u.text, "Container", "Network"), all)
+            pod: named(u.last("Container", "Pod"), all)
+            unit: u.service.clone()
+        })
+    }
+    out
+}
+
+// ---- asking -------------------------------------------------------------------------------------
+
+/// Each file: a line with whose it is, when it changed, its size, its mark, how many more files
+/// change it, its folder's length and its path; then what is in it. At the end what systemd says of
+/// all that were made.
+pub const READ: str = r#"
+own=${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd
+me=$(id -u)
+for root in "$own" "$XDG_RUNTIME_DIR/containers/systemd" /etc/containers/systemd/users /usr/share/containers/systemd/users; do
+    [ -d "$root" ] || continue
+    if [ "$root" = "$own" ]; then who=own; else who=other; fi
+    find -L "$root" -type f '(' -name '*.container' -o -name '*.pod' -o -name '*.volume' -o -name '*.network' -o -name '*.image' -o -name '*.build' -o -name '*.kube' ')' 2>/dev/null | sort | while IFS= read -r f; do
+        case $f in /etc/containers/systemd/users/$me/*) ;; /etc/containers/systemd/users/*/*) continue ;; esac
+        [ -r "$f" ] || continue
+        size=$(wc -c < "$f"); [ "$size" -le 200000 ] || continue
+        more=$(ls "$f.d" 2>/dev/null | grep -c '[.]conf$')
+        mark=$(cksum < "$f" | tr ' ' -)
+        echo "@@file $who $(stat -L -c %Y "$f") $((size)) $mark $more ${#root} $f"
+        cat "$f"
+        echo
+    done
+done
+echo "@@units"
+names=$(systemctl --user list-unit-files --type=service --state=generated --no-legend --plain | awk '$1 !~ /@[.]service$/ {print $1}')
+[ -z "$names" ] || systemctl --user show --timestamp=unix -p Id,SourcePath,ActiveState,ExecMainStatus,InactiveEnterTimestamp,InactiveExitTimestamp,ActiveEnterTimestamp,NeedDaemonReload -- $names
+"#
+
+/// `start`, `stop` or `restart` for all of them at once: systemd knows in which order.
+pub const TELL: str = r#"
+word=$1; shift
+said=$(systemctl --user "$word" -- "$@" 2>&1) && exit 0
+echo "$said"
+for u in "$@"; do
+    now=$(systemctl --user is-active -- "$u")
+    if [ "$word" = stop ]; then case $now in active|activating|deactivating) ;; *) continue ;; esac
+    else [ "$now" = active ] && continue; fi
+    echo "@@ $u"
+    journalctl --user -u "$u" -n 12 -o cat --no-pager 2>/dev/null
+done
+exit 1
+"#
+
+/// The last lines about a unit in the journal: what it wrote, and what systemd says of it.
+pub const JOURNAL: str = r#"journalctl --user -u "$1" -n "$2" -o json --output-fields=MESSAGE --no-pager"#
+
+/// Quadlet reads a copy of the folder with the new file in it before anything is changed: one file
+/// it can not read, and systemd has none of the units any more.
+pub const SAVE: str = r#"
+f=$(readlink -f -- "$1") || exit 3
+root=$2; mark=$3; rel=${1#"$2"/}
+[ "$(cksum < "$f" | tr ' ' -)" = "$mark" ] || exit 4
+q=
+for p in /usr/libexec/podman/quadlet /usr/lib/podman/quadlet /usr/local/libexec/podman/quadlet /usr/lib/systemd/user-generators/podman-user-generator; do
+    [ -z "$q" ] && [ -x "$p" ] && q=$p
+done
+[ -n "$q" ] || exit 5
+t=$(mktemp -d) || exit 6
+trap 'rm -rf "$t"' EXIT
+mkdir "$t/units"
+(cd "$root" && find -L . -type f '(' -name '*.container' -o -name '*.pod' -o -name '*.volume' -o -name '*.network' -o -name '*.image' -o -name '*.build' -o -name '*.kube' -o -name '*.conf' ')') | while IFS= read -r x; do
+    mkdir -p "$t/units/${x%/*}" && cat "$root/$x" > "$t/units/$x"
+done
+check() {
+    QUADLET_UNIT_DIRS=$t/units "$q" -user -dryrun 2>&1 >/dev/null | sed -e "s|$t/units/||g" -e 's/^[^ ]*quadlet[^ ]*: //' | grep -v '^Loading source unit'
+}
+check > "$t/before"
+cat > "$t/units/$rel" || exit 6
+check > "$t/after"
+grep -vxF -f "$t/before" "$t/after" > "$t/new"
+if grep -qv '^Warning:' "$t/new"; then grep -v '^Warning:' "$t/new"; exit 7; fi
+cp -p -- "$f" "$f.berth-new" && cat "$t/units/$rel" > "$f.berth-new" && mv -f -- "$f.berth-new" "$f" || { rm -f -- "$f.berth-new"; exit 8; }
+systemctl --user daemon-reload || exit 9
+cat "$t/new"
+"#
+
+pub fn first(said: str) -> str {
+    for l in said.lines() { if !l.trim().is_empty() { return l.trim().clone() } }
+    ""
+}
+
+priv fn number(of: str) -> i64 { std.num.parse_i64(of.trim()) ?? 0 }
+
+/// The end of the line that begins at `from`.
+priv fn line_end(of: [u8], from: u64) -> u64 {
+    let i = from
+    while i < of.len() && of[i] != '\n' { i += 1 }
+    i
+}
+
+/// What `READ` said; nothing if that is not what it was.
+pub fn parse(said: Vec<u8>) -> Option<Vec<Unit>> {
+    let out: Vec<Unit> = []
+    let all = said.view_of()
+    let at: u64 = 0
+    loop {
+        let end = line_end(all, at)
+        let head = std.bytes.to_str(all[at..end]) ?? ""
+        if !head.starts_with("@@file ") {
+            if head != "@@units" { return .None }
+            at = std.num.min(end + 1, all.len())
+            break
+        }
+        let h = head.split(" ")
+        if h.len() < 8 { return .None }
+        let path = std.text.join(h.view_of()[7..].to_vec(), " ")
+        let (size, long) = (number(h[3]).to_u64(), number(h[6]).to_u64())
+        if end + 1 + size + 1 > all.len() || long > path.len() { return .None }
+        let body = all[end + 1..end + 1 + size]
+        at = end + 1 + size + 1
+        // One that is no proper text is shown, but berth would spoil it by writing it.
+        let text = std.bytes.to_str(body) ?? ""
+        let whole = size == 0 || !text.is_empty()
+        if !whole {
+            let some = std.bytes.Bytes.new()
+            some.push_bytes(body)
+            text = some.into_str_lossy()
+        }
+        let parts = path.split("/")
+        let file = parts[parts.len() - 1].clone()
+        let .Some(k) = kind(file) else { continue }
+        let u = Unit {
+            root: path[..long].clone()
+            path: move path
+            file: move file
+            makes: k.0
+            text: move text
+            own: h[1] == "own" && whole
+            mark: h[4].clone()
+            changed: number(h[2])
+            more: std.num.max(number(h[5]), 0).to_u64()
+        }
+        let own = u.last(part(k.0).0, "ServiceName")
+        u.service = if own.is_empty() {
+            "${u.stem()}${k.1}.service"
+        } else if own.ends_with(".service") {
+            own
+        } else {
+            "$own.service"
+        }
+        // Of two with one name the first is the one that counts.
+        let known = false
+        for o in out { if o.file == u.file { known = true } }
+        if !known { out.push(move u) }
+    }
+    let units = std.bytes.to_str(all[at..]) ?? ""
+    for one in units.split("\n\n") {
+        let of = Map.new<str, str>()
+        for l in one.lines() {
+            if (try l.find("=")) is .Ok(i) { of.insert(l[..i].clone(), l[i + 1..].clone()) }
+        }
+        let (id, source) = (of.get("Id") ?? "", of.get("SourcePath") ?? "")
+        for i in 0..out.len() {
+            if id.is_empty() || out[i].service != id && out[i].path != source { continue }
+            out[i].known = true
+            let exit = number(of.get("ExecMainStatus") ?? "")
+            let state = of.get("ActiveState") ?? ""
+            let now: Now = if state == "active" {
+                .Up
+            } else if state == "failed" {
+                .Failed
+            } else if state == "activating" || state == "deactivating" || state == "reloading" {
+                .Moving
+            } else {
+                .Down
+            }
+            out[i].ended = moment(of, "InactiveEnterTimestamp")
+            // It ran, and its program ended well: only what Podman did after it failed, as with its
+            // network.
+            let ran = moment(of, "ActiveEnterTimestamp") > 0
+                && moment(of, "ActiveEnterTimestamp") >= moment(of, "InactiveExitTimestamp")
+            if now is .Failed && exit == 0 { if ran { now = .Down } else { exit = 1 } }
+            out[i].now = now
+            out[i].exit = exit
+            out[i].old = (of.get("NeedDaemonReload") ?? "") == "yes"
+            break
+        }
+    }
+    .Some(move out)
+}
+
+priv fn moment(of: Map<str, str>, name: str) -> i64 {
+    number((of.get(name) ?? "").replace("@", ""))
+}
+
+/// Which of the units did not do as they were told, and why.
+pub fn failed(a: berth.asks.Told, units: Vec<str>) -> Vec<(str, str)> {
+    if a.code == 0 { return [] }
+    let said = a.text()
+    let parts = said.split("@@ ")
+    let general = first(parts[0])
+    if general.is_empty() { general = first(a.why) }
+    if general.is_empty() { general = "systemd did not say why" }
+    let out: Vec<(str, str)> = []
+    for i in 1..parts.len() {
+        let end = parts[i].find("\n") ?? parts[i].len()
+        let own = reason(parts[i][end..].clone())
+        out.push(
+            (parts[i][..end].trim().clone(), if own.is_empty() { general.clone() } else { own })
+        )
+    }
+    // It said no and named nobody: then it is true of all.
+    if out.is_empty() { [(u.clone(), general.clone()) for u in units] } else { out }
+}
+
+/// What the program itself said last before systemd gave it up.
+priv fn reason(log: str) -> str {
+    let out = ""
+    for l in log.lines() {
+        let line = l.trim()
+        if line.starts_with("Error") && !line.contains(".service: ") {
+            out = (if line.starts_with("Error:") { line[6..].trim() } else { line }).clone()
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct Entry {
+    @std.Json(rename: "__REALTIME_TIMESTAMP")
+    at: str = ""
+    @std.Json(rename: "MESSAGE")
+    text: str = ""
+}
+
+/// One with letters that are none comes as its bytes.
+@derive(std.Json)
+priv struct Odd {
+    @std.Json(rename: "__REALTIME_TIMESTAMP")
+    at: str = ""
+    @std.Json(rename: "MESSAGE")
+    text: Vec<u8> = []
+}
+
+/// What Podman tells of its own work, for nobody to read: `2026-12-28 21:10:47 +0000 UTC m=+0.1
+/// container died`, and the long number of what it made.
+priv fn by_podman(text: str) -> bool {
+    !text.is_empty() && text.byte(0) >= '0' && text.byte(0) <= '9' && text.contains(" m=+")
+        || berth.words.number(text)
+}
+
+pub fn journal(said: str) -> Vec<berth.podman.Said> {
+    let out: Vec<berth.podman.Said> = []
+    for l in said.lines() {
+        let e: Entry = try { std.json.decode<Entry>(l)? } catch { _ => Entry {} }
+        if e.at.is_empty() {
+            let o: Odd = try { std.json.decode<Odd>(l)? } catch { _ => continue }
+            let some = std.bytes.Bytes.new()
+            some.push_bytes(o.text.view_of())
+            e = Entry { at: o.at.clone(), text: some.into_str_lossy() }
+        }
+        if e.at.is_empty() || by_podman(e.text) { continue }
+        out.push(berth.podman.Said { at: number(e.at) / 1000, text: e.text.clone() })
+    }
+    out
+}
+
+/// Why a file was not written; empty: it was.
+pub fn refused(a: berth.asks.Told, file: str) -> str {
+    let said = first(a.text())
+    let why = first(a.why)
+    if why.is_empty() { why = "it did not say why" }
+    match a.code {
+        0 => ""
+        3 => "The file is not there any more"
+        4 => "Someone else has changed the file since berth read it. Close this and open it again"
+        5 => "Quadlet is not on that computer, so the file could not be checked"
+        7 => if said.is_empty() { "Quadlet cannot read it" } else { plainly(said, file) }
+        8 => "The file could not be written: $why"
+        9 => "The file is written, but systemd could not read its units anew: $why"
+        255 => why
+        _ => "The file could not be checked: $why"
+    }
+}
+
+/// Quadlet's words without its own names for things.
+pub fn plainly(said: str, file: str) -> str {
+    let s = said.clone()
+    if s.starts_with("Warning: ") { s = s[9..].clone() }
+    for lead in ["converting ", "error loading "] {
+        if !s.starts_with(lead) { continue }
+        s = s[lead.len()..].clone()
+        // Another file may be the one that suffers: then its name stays.
+        let own = "\"$file\""
+        if s.starts_with(own) { s = s[own.len()..].clone() }
+        while s.starts_with(":") || s.starts_with(",") || s.starts_with(" ") { s = s[1..].clone() }
+    }
+    s = s.replace(" in $file", "").replace("file contains line ", "line ")
+    s = s.replace(
+        " which is not a key-value pair, group, or comment",
+        " is no key with a value, and no title",
+    )
+    if (try s.find(". This is not ideal")) is .Ok(i) { s = s[..i].clone() }
+    if s.is_empty() { s } else { "${s[..1].upper()}${s[1..]}" }
+}
+
+const VEIL: str = "••••••••"
+
+priv fn name_like(of: str) -> bool {
+    for b in std.bytes.of_str(of) {
+        if !(
+            b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b >= 0x80
+                || b == '_' || b == '-' || b == '.'
+        ) {
+            return false
+        }
+    }
+    true
+}
+
+/// A word without the value in it, if that is nobody's business: `Environment=TOKEN=x`, `"TOKEN=x
+/// y"` and `--token=x` all have the name before some equals sign.
+priv fn veiled_word(w: str) -> str {
+    let from: u64 = 0
+    for i in 0..w.len() {
+        let b = w.byte(i)
+        if b == '"' || b == '\'' { from = i + 1 }
+        if b != '=' { continue }
+        let name = w[from..i].clone()
+        let rest = w[i + 1..].clone()
+        let value = rest.replace("\"", "").replace("'", "")
+        // A key of the unit itself is no secret: `PublishPort=`, `AutoUpdate=`.
+        let low = false
+        for c in std.bytes.of_str(name) { if c >= 'a' && c <= 'z' { low = true } }
+        let of_unit = from == 0 && low && name.byte(0) >= 'A' && name.byte(0) <= 'Z'
+        if !of_unit && name_like(name) && berth.podman.secret(name, value) {
+            return "${w[..i + 1]}$VEIL"
+        }
+        from = i + 1
+    }
+    w.clone()
+}
+
+/// A line as it is shown: without its secrets.
+pub fn veiled(line: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let quote: u8 = 0u8
+    // By words, where a word in quotes may have spaces in it.
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if quote != 0u8 {
+            if b == quote { quote = 0u8 }
+        } else if b == '"' || b == '\'' {
+            quote = b
+        } else if b == ' ' || b == '\t' {
+            out.push(veiled_word(line[from..i].clone()))
+            out.push(line[i..i + 1])
+            from = i + 1
+        }
+    }
+    out.push(veiled_word(line[from..].clone()))
+    out
+}

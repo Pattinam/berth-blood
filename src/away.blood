@@ -56,17 +56,6 @@ pub fn compose_up(
     on(computer, folder, ["sh", "-c", "$line$STAY"])
 }
 
-/// Has systemd start these again: Quadlet's units make their containers anew each time.
-pub fn restart_units(computer: str, units: Vec<str>) -> Vec<str> {
-    let line = "systemctl --user restart --"
-    for x in units { line.push(" ${quote(x)}") }
-    on(computer, "", [
-        "sh",
-        "-c",
-        "$line && systemctl --user --no-pager status --${line["systemctl --user restart --".len()..]}$STAY",
-    ])
-}
-
 /// The command as it runs on a computer; empty: this one.
 priv fn on(computer: str, folder: str, command: Vec<str>) -> Vec<str> {
     if computer.is_empty() { return command.clone() }

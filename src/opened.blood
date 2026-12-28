@@ -141,17 +141,21 @@ priv fn rest(
     v.rect("rule", ui.Box {
         style: v.style(ui.Style { bg: .Some(p.line) }), h: berth.view.fixed(1.0)
     })
+    let tab = s.tab_on()
     v.row("tabs", ui.Box {
         h: berth.view.fixed(p.u(44.0))
         align: .Center
         gap: p.u(4.0)
         pad: ui.Insets { left: p.u(13.0), right: p.u(22.0), top: 0.0, bottom: 0.0 }
     }) { mut v =>
-        berth.view.chip(mut v, "logs", "Logs", s.tab is .Logs, 13.5, p, .ToTab { t: .Logs })
+        berth.view.chip(mut v, "logs", "Logs", tab is .Logs, 13.5, p, .ToTab { t: .Logs })
         berth.view.chip(
-            mut v, "settings", "Settings", s.tab is .Settings, 13.5, p, .ToTab { t: .Settings },
+            mut v, "settings", "Settings", tab is .Settings, 13.5, p, .ToTab { t: .Settings },
         )
-        if s.span is .Some(x) && s.tab is .Logs {
+        if s.sites[s.at].unit_of(c) is .Some(_) {
+            berth.view.chip(mut v, "unit", "Unit", tab is .Unit, 13.5, p, .ToTab { t: .Unit })
+        }
+        if s.span is .Some(x) && tab is .Logs {
             v.row("span", ui.Box {
                 w: .Hug
                 h: berth.view.fixed(p.u(26.0))
@@ -170,7 +174,7 @@ priv fn rest(
             }
         }
         berth.view.air(mut v, "air")
-        if s.tab is .Settings {
+        if !(tab is .Logs) {
             berth.view.chip(
                 mut v,
                 "secrets",
@@ -189,8 +193,13 @@ priv fn rest(
             berth.view.key(mut v, "v", "V", p)
             v.spacer("gap", berth.view.fixed(p.u(6.0)), berth.view.fixed(0.0))
         }
+        if tab is .Unit {
+            berth.view.chip(mut v, "edit", "Edit", false, 13.5, p, .EditUnit)
+            berth.view.key(mut v, "e", "E", p)
+            return
+        }
         berth.view.search(mut v, if wide > 460.0 { 170.0 } else { 132.0 }, 30.0, p) { mut v =>
-            if s.tab is .Logs {
+            if tab is .Logs {
                 berth.view.field(mut v, "log-box", "Search logs", s.query, 13.5, p) { move change =>
                     berth.app.Msg.Query { change }
                 }
@@ -206,10 +215,10 @@ priv fn rest(
     v.col("under", ui.Box {
         h: if s.low() { berth.view.fixed(p.u(180.0)) } else { .Fill }
     }) { mut v =>
-        if s.tab is .Logs {
-            berth.page.lines(s, mut v, [name.clone()], false)
-        } else {
-            settings(s, mut v, c.id)
+        match tab {
+            .Logs => berth.page.lines(s, mut v, [name.clone()], false)
+            .Settings => settings(s, mut v, c.id)
+            .Unit => unit(s, mut v)
         }
     }
 }
@@ -400,6 +409,42 @@ priv fn graph(
     }
 }
 
+/// The file by which systemd makes it.
+priv fn unit(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    let .Some(u) = s.chosen_unit() else { return }
+    v.scroll("unit", ui.Box { h: .Fill }) { mut v =>
+        v.col("all", ui.Box {
+            pad: ui.Insets { left: p.u(22.0), right: p.u(22.0), top: 0.0, bottom: p.u(18.0) }
+        }) { mut v =>
+            berth.view.say(
+                mut v, "path", berth.projects.tilde(u.path, s.sites[s.at].feed.home), p, 13.5,
+                berth.theme.REGULAR, p.soft,
+            )
+            let notes = s.unit_notes(u)
+            for i in 0..notes.len() {
+                berth.view.say(
+                    mut v, "note $i", notes[i].0, p, 12.5, berth.theme.REGULAR,
+                    if notes[i].1 { p.warn } else { p.faint },
+                )
+            }
+            v.spacer("gap", berth.view.fixed(0.0), berth.view.fixed(p.u(10.0)))
+            let i: u64 = 0
+            for l in u.text.lines() {
+                let remark = l.trim().starts_with("#") || l.trim().starts_with(";")
+                let text = if s.revealed.is_empty() { berth.quadlet.veiled(l) } else { l.clone() }
+                v.row_ix(i, ui.Box { min_h: p.u(20.0) }) { mut v =>
+                    berth.view.say(
+                        mut v, "text", text.replace("\t", "    "), p, 12.0, berth.theme.MONO,
+                        if remark { p.faint } else { p.ink },
+                    )
+                }
+                i += 1
+            }
+        }
+    }
+}
+
 priv fn settings(s: berth.app.App, mut v: ui.View<berth.app.Msg>, id: str) {
     let p = s.pal
     let all: Vec<(str, Vec<(str, str)>)> = []
@@ -411,8 +456,19 @@ priv fn settings(s: berth.app.App, mut v: ui.View<berth.app.Msg>, id: str) {
     if all.is_empty() {
         v.row("none", ui.Box { pad: ui.Insets.xy(p.u(22.0), p.u(2.0)) }) { mut v =>
             berth.view.say(
-                mut v, "text", if read { "Nothing has that" } else { "Reading its settings" }, p,
-                13.5, berth.theme.REGULAR, p.faint,
+                mut v,
+                "text",
+                if read {
+                    "Nothing has that"
+                } else if !berth.quadlet.unit_in(id).is_empty() {
+                    "It has no container while it does not run. Its unit says how one is made"
+                } else {
+                    "Reading its settings"
+                },
+                p,
+                13.5,
+                berth.theme.REGULAR,
+                p.faint,
             )
         }
         return

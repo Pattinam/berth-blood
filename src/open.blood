@@ -3,7 +3,12 @@
 namespace berth.app
 
 @derive(Copy, Eq, Show)
-pub enum Tab { Logs, Settings }
+pub enum Tab {
+    Logs
+    Settings
+    /// The file by which systemd makes it.
+    Unit
+}
 
 @derive(Copy, Eq, Show)
 pub enum Graph { Processor, Memory, Network }
@@ -138,7 +143,9 @@ fn App.reveal_all(mut s: App) {
         s.revealed = []
         return
     }
-    if s.sites[s.at].details.get_view(s.sites[s.at].row) is .Some(d) {
+    if s.tab_on() is .Unit {
+        s.revealed = ["the unit"]
+    } else if s.sites[s.at].details.get_view(s.sites[s.at].row) is .Some(d) {
         s.revealed = [e.0.clone() for e in d.env]
     }
 }

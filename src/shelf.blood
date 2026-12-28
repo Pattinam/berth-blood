@@ -82,6 +82,8 @@ pub fn App.ask_for(mut s: App, i: u64, path: str, move to: berth.call.For) {
 /// Looks closely at containers, once for each time one was started.
 fn App.look_at(mut s: App, i: u64, all: Vec<(str, i64)>) {
     for c in all {
+        // One that only its unit tells of can not be looked at.
+        if !berth.quadlet.unit_in(c.0).is_empty() { continue }
         if s.sites[i].looked.get_view(c.0) is .Some(t) && t == c.1 { continue }
         s.sites[i].looked.insert(c.0.clone(), c.1)
         s.sites[i].stores.details += 1
@@ -223,10 +225,26 @@ priv fn Users.place(u: Users) -> Place {
 /// The rows of a page, the largest first.
 pub fn Site.rows(s: Site, kind: Kind) -> Vec<Row> {
     let out: Vec<Row> = []
+    // What units name is theirs also while they do not run: systemd has made away with the
+    // container.
+    let kept: Vec<(str, Vec<str>)> = []
+    for p in s.projects {
+        for c in p.boxes {
+            if s.unit_of(c) is .Some(u) {
+                kept.push((c.id.clone(), berth.quadlet.volumes(u, s.units)))
+            }
+        }
+    }
     if kind is .Images {
         for i in s.stores.images {
             let u = Users {}
-            for p in s.projects { for c in p.boxes { if c.image_id == i.id { u.add(p.name, c) } } }
+            for p in s.projects {
+                for c in p.boxes {
+                    if c.image_id == i.id || c.image_id.is_empty() && i.names.contains(c.image) {
+                        u.add(p.name, c)
+                    }
+                }
+            }
             // Podman counts containers that berth does not show, such as a build's.
             let other = !u.any && i.used > 0
             let nameless = i.names.is_empty()
@@ -253,6 +271,11 @@ pub fn Site.rows(s: Site, kind: Kind) -> Vec<Row> {
     } else {
         for x in s.stores.volumes {
             let u = Users {}
+            for p in s.projects {
+                for c in p.boxes {
+                    for k in kept { if k.0 == c.id && k.1.contains(x.name) { u.add(p.name, c) } }
+                }
+            }
             for p in s.projects { for c in p.boxes { if s.details.get_view(c.id) is .Some(d) {
                 for m in d.mounts { if m.volume == x.name {
                     u.add(p.name, c)

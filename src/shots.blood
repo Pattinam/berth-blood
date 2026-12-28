@@ -20,6 +20,13 @@ pub fn main() {
                 "dark" => s.on(.Set { to: .Mode { v: .Dark } }, mut cmds)
                 "attic" => s.on(.Site { i: 1 }, mut cmds)
                 "boxes" => s.on(.Right, mut cmds)
+                "unit" => {
+                    s.on(.Down, mut cmds)
+                    s.on(.Right, mut cmds)
+                    s.on(.Enter, mut cmds)
+                    s.on(.ToTab { t: .Unit }, mut cmds)
+                }
+                "edit" => s.on(.EditUnit, mut cmds)
                 "compact" => s.on(.Set { to: .Rows { v: .Compact } }, mut cmds)
                 "large" => s.on(.Set { to: .Text { n: 125 } }, mut cmds)
                 _ => {}

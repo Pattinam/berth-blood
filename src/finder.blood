@@ -120,13 +120,17 @@ fn App.of_project(s: App, i: u64, name: str, keys: bool) -> Vec<Item> {
                 go: .Compose { site: i, name: name.clone() }
             })
         }
-        out.push(doing(i, .Delete, of, name, "its containers; volumes stay", "D", keys))
+        let loose = false
+        for c in q.boxes { if s.sites[i].unit_of(c) is .None { loose = true } }
+        if loose {
+            out.push(doing(i, .Delete, of, name, "its containers; volumes stay", "D", keys))
+        }
     }
     out
 }
 
 fn App.of_box(
-    _s: App, i: u64, c: berth.podman.Container, name: str, project: str, keys: bool,
+    s: App, i: u64, c: berth.podman.Container, name: str, project: str, keys: bool,
 ) -> Vec<Item> {
     let out: Vec<Item> = []
     let of: Of = .Box { id: c.id.clone() }
@@ -156,7 +160,17 @@ fn App.of_box(
         icon: "settings-2"
         go: .Details { site: i, id: c.id.clone() }
     })
-    out.push(doing(i, .Delete, of, name, project, "D", keys))
+    if s.sites[i].unit_of(c) is .Some(u) {
+        out.push(Item {
+            name: "Unit file of $name"
+            more: u.file.clone()
+            icon: "type"
+            key: if keys { "E" } else { "" }
+            go: .UnitOf { site: i, id: c.id.clone() }
+        })
+    } else {
+        out.push(doing(i, .Delete, of, name, project, "D", keys))
+    }
     out
 }
 
@@ -341,9 +355,9 @@ pub fn App.answers(s: App, typed: str) -> Vec<Item> {
             .Do { site, what, .. } => (
                 if what is .Delete { 8 } else { 0 }
             ) + (if site == s.at { 0 } else { 1 })
-            .ShellIn { site, .. } | .Details {
+            .ShellIn { site, .. } | .Details { site, .. } | .Compose {
                 site, ..
-            } | .Compose { site, .. } | .Update { site, .. } => if site == s.at {
+            } | .UnitOf { site, .. } | .Update { site, .. } => if site == s.at {
                 0
             } else {
                 1

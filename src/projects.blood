@@ -31,6 +31,15 @@ priv fn after(name: str, start: str) -> Option<str> {
     .Some(name[start.len() + 1..].clone())
 }
 
+/// The name of a container; Quadlet puts `systemd-` before those that were given none.
+priv fn bare(c: berth.podman.Container) -> str {
+    if !c.unit.is_empty() && c.name.starts_with("systemd-") && c.name.len() > 8 {
+        c.name[8..].clone()
+    } else {
+        c.name.clone()
+    }
+}
+
 priv fn words(of: str) -> Vec<str> { of.replace("_", "-").split("-") }
 
 /// The words that all the names start with: `orchard` for `orchard-nginx` and `orchard-mongo`.
@@ -50,11 +59,7 @@ pub fn Project.name_boxes(mut p: Project) {
     let names: Vec<str> = []
     for c in p.boxes {
         names.push(
-            if !c.service.is_empty() {
-                c.service.clone()
-            } else {
-                after(c.name, p.name) ?? c.name.clone()
-            }
+            if !c.service.is_empty() { c.service.clone() } else { after(c.name, p.name) ?? bare(c) }
         )
     }
     // `bakery-postgres` beside `bakery-mailpit` is just `postgres`.
@@ -75,7 +80,7 @@ priv fn common(net: str) -> bool {
 
 pub fn count(n: u64) -> str { if n == 1 { "1 container" } else { "$n containers" } }
 
-priv fn tilde(path: str, home: str) -> str {
+pub fn tilde(path: str, home: str) -> str {
     if home.is_empty() || !path.starts_with(home) { return path.clone() }
     let rest = path[home.len()..].clone()
     if rest.is_empty() || rest.starts_with("/") { "~$rest" } else { path.clone() }
@@ -169,15 +174,19 @@ priv fn loose_one(move boxes: Vec<berth.podman.Container>, others: Vec<Project>)
             }
         }
     }
-    let start = if n > 1 { shared_start([c.name.clone() for c in boxes]) } else { "" }
+    let start = if n > 1 { shared_start([bare(c) for c in boxes]) } else { "" }
+    let own = false
+    for c in boxes { if !c.unit.is_empty() { own = true } }
     let name = if !start.is_empty() {
         start.clone()
     } else if n > 1 && !net.is_empty() {
-        net.clone()
+        if own && net.starts_with("systemd-") { net[8..].clone() } else { net.clone() }
     } else {
-        boxes[0].name.clone()
+        bare(boxes[0])
     }
-    let about = if n == 1 {
+    let about = if n == 1 && own {
+        "a unit of systemd"
+    } else if n == 1 {
         "on its own"
     } else if net.is_empty() {
         count(n)

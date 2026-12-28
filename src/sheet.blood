@@ -163,6 +163,188 @@ pub fn finder(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
     }
 }
 
+// ---- a unit's file ------------------------------------------------------------------------------
+
+/// A piece of a line as it is drawn.
+priv fn drawn(e: berth.app.Edit, from: u64, to: u64) -> str {
+    if from >= to { return "" }
+    let piece = e.text[from..to].clone()
+    piece.replace("\t", "    ")
+}
+
+/// One line of the file, with what is chosen of it and the cursor.
+priv fn edit_line(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, e: berth.app.Edit, i: u64, start: u64,
+    here: bool,
+) {
+    let p = s.pal
+    let high = p.u(berth.app.EDIT_LINE)
+    let font = berth.view.font(p, berth.app.EDIT_SIZE, berth.theme.MONO)
+    let pad = p.u(berth.app.EDIT_PAD)
+    let end = e.end_of(start)
+    // What is out of sight to the left is not drawn.
+    let first = e.place(start, e.left)
+    let (from, to) = e.chosen()
+    let box = ui.Box {
+        h: berth.view.fixed(high)
+        align: .Center
+        pad: ui.Insets.xy(pad, 0.0)
+        style: v.style(ui.Style {
+            bg: if here && from == to { .Some(p.hover()) } else { .None }, clip_children: true
+        })
+    }
+    v.row_ix(i, box) { mut v =>
+        if from < to && from <= end && to > start {
+            let a = std.num.clamp(from, first, std.num.max(first, end))
+            let b = std.num.clamp(to, first, std.num.max(first, end))
+            let x = v.measure_text(drawn(e, first, a), font)
+            // A line break that is chosen too is seen as half a letter.
+            let wide = v.measure_text(drawn(e, a, b), font) + if to > end { p.u(4.0) } else { 0.0 }
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(pad + x, 0.0, wide, high), fill: p.sel, radius: 0.0
+            })
+        }
+        // A row paints only before its first part.
+        if here {
+            let x = v.measure_text(drawn(e, first, e.caret), font)
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(pad + x - 1.0, p.u(2.5), 2.0, high - p.u(5.0))
+                fill: p.ink
+                radius: 0.0
+            })
+        }
+        berth.view.cut(
+            mut v, "text", drawn(e, first, end), .Fill, p, berth.app.EDIT_SIZE, berth.theme.MONO,
+            p.ink,
+        )
+    }
+}
+
+/// The text of the file. Keys, letters and the pointer all come to it, and it keeps the cursor
+/// itself.
+priv fn editor(s: berth.app.App, mut v: ui.View<berth.app.Msg>, e: berth.app.Edit) {
+    let p = s.pal
+    let high = p.u(berth.app.EDIT_LINE)
+    let starts = e.starts()
+    let line = e.line()
+    let top = e.top
+    let pad = p.u(berth.app.EDIT_PAD)
+    let cell = std.num.max(
+        v.measure_text(
+            "0000000000", berth.view.font(p, berth.app.EDIT_SIZE, berth.theme.MONO),
+        ) / 10.0,
+        1.0,
+    )
+    v.col("lines", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let at = berth.app.rows_at([high for _ in starts], top, s.edit_high())
+        v.list("rows", ui.Box { h: .Fill }, at) { mut v =>
+            for i in at.first..at.end { edit_line(s, mut v, e, i, starts[i], i == line) }
+        }
+    }
+    v.on_input { move ev =>
+        let to = (std.num.max(ev.y + top, 0.0) / high).to_u64()
+        let cells = (ev.x - pad) / cell
+        match ev.kind {
+            .Key { key, .. } if berth.app.writes(key, ev.mods) => .Send(berth.app.Msg.Write {
+                w: .Key { key, mods: ev.mods }
+            })
+            .Text { text } => .Send(berth.app.Msg.Write { w: .Text { text: text.clone() } })
+            .Down { button, clicks } if button is .Left => .Send(berth.app.Msg.Write {
+                w: .Point { line: to, cells, clicks, extend: ev.mods.shift }
+            })
+            .Move if e.drags => .Send(berth.app.Msg.Write { w: .Drag { line: to, cells } })
+            .Up { .. } | .Cancel => .Send(berth.app.Msg.Write { w: .Drop })
+            .Wheel { dy, .. } => .Send(berth.app.Msg.Wheel { list: .Lines, dy })
+            _ => .Pass
+        }
+    }
+}
+
+/// The file of a unit, to be changed.
+pub fn unit(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
+    let p = s.pal
+    let high = s.sheet_high()
+    over(
+        mut v, "unit-sheet", s.edit is .Some(_), p, t, (v.vp().h - high) / 2.0 + 8.0 * (1.0 - t),
+    ) { mut v =>
+        let .Some(e) = s.edit else { return }
+        let i: u64 = 0
+        while i < s.sites.len() && s.sites[i].key != e.key { i += 1 }
+        if i == s.sites.len() { return }
+        let changed = e.changed()
+        v.col("card", ui.Box {
+            w: berth.view.fixed(s.sheet_wide())
+            h: berth.view.fixed(high)
+            style: v.style(card_style(p, p.raise, t, true))
+        }) { mut v =>
+            v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, berth.app.Msg.Save)
+            v.row("files", ui.Box {
+                h: berth.view.fixed(p.u(berth.app.SHEET_HEAD))
+                align: .Center
+                gap: p.u(4.0)
+                pad: ui.Insets.xy(p.u(14.0), 0.0)
+            }) { mut v =>
+                berth.view.chip(mut v, e.unit.file, e.unit.file, true, 13.5, p, .OpenFile {
+                    path: e.unit.path.clone()
+                })
+                // The files that belong to it can be opened from here, as long as nothing is lost
+                // by it.
+                for u in e.unit.names(s.sites[i].units) {
+                    if changed {
+                        berth.view.say(mut v, u.file, u.file, p, 13.5, berth.theme.MEDIUM, p.faint)
+                    } else {
+                        berth.view.chip(
+                            mut v, u.file, u.file, false, 13.5, p,
+                            .OpenFile { path: u.path.clone() },
+                        )
+                    }
+                }
+            }
+            v.rect("rule", ui.Box {
+                style: v.style(ui.Style { bg: .Some(p.line) }), h: berth.view.fixed(1.0)
+            })
+            v.spacer("over", berth.view.fixed(0.0), berth.view.fixed(p.u(12.0)))
+            editor(s, mut v, e)
+            v.spacer("under", berth.view.fixed(0.0), berth.view.fixed(p.u(12.0)))
+            v.rect("rule below", ui.Box {
+                style: v.style(ui.Style { bg: .Some(p.line) }), h: berth.view.fixed(1.0)
+            })
+            v.row("foot", ui.Box {
+                h: berth.view.fixed(p.u(berth.app.SHEET_FOOT))
+                align: .Center
+                gap: p.u(8.0)
+                pad: ui.Insets { left: p.u(22.0), right: p.u(14.0), top: 0.0, bottom: 0.0 }
+            }) { mut v =>
+                let far = if s.sites[i].here() { "" } else { " on ${s.sites[i].name()}" }
+                let words = if !e.trouble.is_empty() {
+                    e.trouble.clone()
+                } else if e.saving {
+                    "Quadlet checks it"
+                } else if !e.unit.own {
+                    "Only an administrator can change this file"
+                } else {
+                    "${berth.projects.tilde(e.unit.path, s.sites[i].feed.home)}$far"
+                }
+                v.col("words", ui.Box { w: .Fill }) { mut v =>
+                    berth.view.say(
+                        mut v,
+                        "text",
+                        words,
+                        p,
+                        12.5,
+                        if e.trouble.is_empty() { berth.theme.REGULAR } else { berth.theme.MEDIUM },
+                        if e.trouble.is_empty() { p.soft } else { p.warn },
+                    )
+                }
+                berth.view.button(mut v, "no", "", "Close", false, "Esc", p, .Back)
+                if e.unit.own {
+                    berth.view.button(mut v, "yes", "check", "Save", true, "Ctrl S", p, .Save)
+                }
+            }
+        }
+    }
+}
+
 // ---- questions and notices ----------------------------------------------------------------------
 
 /// Before something is done that can not be undone. Enter does nothing: it is pressed too easily.
@@ -400,17 +582,17 @@ priv const HANDLES: (str, str, str) = ("Threads and open files", "", "handles de
 priv const ADD: (str, str, str) = ("", "", "computers add a computer ssh host machine")
 
 /// The keys as the settings list them.
-priv const KEYS: [(str, str, str); 30] = [
+priv const KEYS: [(str, str, str); 31] = [
     ("Move up and down", "J", "K"), ("Projects, containers", "H", "L"),
     ("First, last", "G G", "Shift G"),
     ("Start or stop what is chosen", "S", ""), ("Restart it", "R", ""),
     ("Pause it, or let it go on", "P", ""),
     ("Delete it, after a question", "D", ""), ("Everything that can be done with it", ".", ""),
     ("Undo, while berth offers it", "U", ""),
-    ("Open the container", "Enter", ""), ("Its logs, its settings", "Tab", ""),
+    ("Open the container", "Enter", ""), ("Its logs, its settings, its unit", "Tab", ""),
     ("Show what is secret in its settings", "V", ""),
     ("An earlier or later stretch of its graph", "[", "]"), ("Shell in the container", "T", ""),
-    ("Folder of the project", "F", ""),
+    ("Its unit file, to change it", "E", ""), ("Folder of the project", "F", ""),
     ("Open the address", "O", ""), ("Search what is on screen", "/", "Ctrl F"),
     ("Projects, images, volumes", "1 2", "3"),
     ("Choose an image or a volume", "Space", ""), ("Save copies of the chosen volumes", "C", ""), (

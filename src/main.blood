@@ -63,6 +63,7 @@ pub fn run(
     let fonts = letters()
     let size = s.seen.size()
     let kids = berth.ssh.Kids.new()
+    let asks = berth.asks.Asks.new()
     let r = ui.app.Runner.open<Win, berth.app.Msg>()
     for i in 0..berth.theme.FILES.len() {
         r.font(berth.theme.REGULAR + i.to_u8(), "$fonts/${berth.theme.FILES[i]}")
@@ -127,10 +128,19 @@ pub fn run(
         if times && drawn == 2 {
             std.sys.Stdio.eprintln("first picture after ${(std.sys.Clock.now() - begun) / 1000} µs")
         }
-        if berth.outside.turn(mut s, mut kids, files) { r.invalidate(.Main) }
+        if berth.outside.turn(mut s, mut kids, mut asks, files) { r.invalidate(.Main) }
         if !s.copy.is_empty() {
             let text = std.mem.replace(mut s.copy, "")
             let _ = r.with_window(.Main, |mut sh| { let _ = sh.clipboard_write(text) })
+        }
+        if s.wants_paste {
+            s.wants_paste = false
+            let got: Option<str> = .None
+            let _ = r.with_window(.Main, |mut sh| { got = sh.clipboard_read() })
+            if got is .Some(text) {
+                s.pasted(text)
+                r.invalidate(.Main)
+            }
         }
         if home.turn(mut s) { r.invalidate(.Main) }
         if gone {
@@ -140,7 +150,7 @@ pub fn run(
                 home.wires(mut wires)
                 berth.home.wait(wires, if home.waits() { 20 } else { berth.outside.pause(s) })
                 s.ready = true
-                let _ = berth.outside.turn(mut s, mut kids, files)
+                let _ = berth.outside.turn(mut s, mut kids, mut asks, files)
                 let _ = home.turn(mut s)
             }
             size = s.seen.size()
@@ -154,5 +164,6 @@ pub fn run(
     r.close()
     home.shut()
     kids.close()
+    asks.close()
     if !s.still { let _ = files.keep_seen(s.seen) }
 }

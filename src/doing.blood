@@ -19,6 +19,12 @@ pub struct Job {
     /// With their names, for one that is deleted has none any more.
     names: Vec<str>
     failed: Vec<(str, str)> = []
+    /// Those of systemd's, by their ids, and their units; and whether it still is at it.
+    units: Vec<(str, str)> = []
+    waiting: bool = false
+    begun: u64 = 0
+    /// Others of systemd's that ran before: some may need what is stopped, and stop with it.
+    others: Vec<str> = []
 }
 
 /// A question that has to be answered before something is done.
@@ -113,16 +119,23 @@ fn App.meant(s: App, i: u64, what: berth.act.What, of: Of) -> (Vec<str>, str) {
     let out: Vec<str> = []
     let called = match of {
         .Project { name } => name.clone()
-        .Box { id } => s.sites[i].short(id)
+        .Box { id } => s.sites[i].short(s.sites[i].now_called(id))
         .These { name, .. } => name.clone()
+    }
+    let these: Vec<str> = if of is .These { ids, .. } {
+        [s.sites[i].now_called(id) for id in ids]
+    } else {
+        []
     }
     for p in s.sites[i].projects {
         for c in p.boxes {
             let mine = match of {
                 .Project { name } => p.name == name
-                .Box { id } => c.id == id
-                .These { ids, .. } => ids.contains(c.id)
+                .Box { id } => c.id == s.sites[i].now_called(id)
+                .These { .. } => these.contains(c.id)
             }
+            // Its container goes when it stops, and its file is not berth's to delete.
+            if what is .Delete && s.sites[i].unit_of(c) is .Some(_) { continue }
             if mine && fits(what, c, of is .Project { .. }) { out.push(c.id.clone()) }
         }
     }
@@ -135,7 +148,16 @@ pub fn App.want(mut s: App, i: u64, what: berth.act.What, of: Of) {
     if i >= s.sites.len() { return }
     let (ids, name) = s.meant(i, what, of)
     let n = ids.len()
-    if n == 0 { return }
+    if n == 0 {
+        if what is .Delete {
+            s.say(
+                "$name belongs to systemd",
+                "Stop it, and its container is gone. Its unit file stays.",
+                false,
+            )
+        }
+        return
+    }
     let here = s.sites[i].here()
     let far = if here { "" } else { " on ${s.sites[i].name()}" }
     let whole = of is .Project { .. }
@@ -215,11 +237,35 @@ fn App.begin(mut s: App, i: u64, what: berth.act.What, of: Of) {
     if !(what is .Pause | .Resume) {
         for id in ids { s.sites[i].put(id, if what is .Start { .Starting } else { .Stopping }) }
     }
+    // The demo has files, but no systemd. Pausing Podman does itself, whoever made the container.
+    let units: Vec<(str, str)> = []
+    let others: Vec<str> = []
+    if !s.still && !(
+        what is .Pause | .Resume
+    ) { for p in s.sites[i].projects { for c in p.boxes { if s.sites[i].unit_of(c) is .Some(u) {
+        if ids.contains(c.id) {
+            units.push((c.id.clone(), u.service.clone()))
+        } else if what is .Stop && c.up() {
+            others.push(c.id.clone())
+        }
+    } } } }
+    let rest: Vec<str> = []
+    for id in ids {
+        let own = false
+        for u in units { if u.0 == id { own = true } }
+        if !own { rest.push(id.clone()) }
+    }
+    if units.is_empty() { others = [] } else { s.tell_systemd(i, s.last_job, what, units) }
+    let waiting = !units.is_empty()
     s.jobs.push(Job {
-        run: berth.act.Run.new(s.last_job, s.sites[i].key, what, ids)
+        run: berth.act.Run.new(s.last_job, s.sites[i].key, what, rest)
         name: move name
         ids: ids.clone()
         names: move names
+        units: move units
+        waiting
+        begun: s.ns
+        others: move others
     })
     let _ = s.tend()
 }
@@ -234,7 +280,7 @@ pub fn App.tend(mut s: App) -> bool {
         s.jobs[j].run.go(s.ns, mut s.calls, mut steps)
         if !steps.is_empty() { new = true }
         s.stepped(j, move steps)
-        if s.jobs[j].run.over {
+        if s.jobs[j].run.over && !s.jobs[j].waiting {
             let job = s.jobs.remove(j) ?? break
             s.is_over(job)
         } else { j += 1 }
@@ -259,9 +305,15 @@ fn App.stepped(mut s: App, j: u64, move steps: Vec<berth.act.Step>) {
     while i < s.sites.len() && s.sites[i].key != key { i += 1 }
     for x in steps {
         match x {
-            .Phase { id, phase } => if i < s.sites.len() { s.sites[i].put(id, phase.clone()) }
+            .Phase { id, phase } => if i < s.sites.len() {
+                let now = s.sites[i].now_called(id)
+                s.sites[i].put(now, phase.clone())
+            }
             .Failed { id, why } => {
-                if i < s.sites.len() { s.sites[i].put(id, .Still) }
+                if i < s.sites.len() {
+                    let now = s.sites[i].now_called(id)
+                    s.sites[i].put(now, .Still)
+                }
                 s.jobs[j].failed.push((id.clone(), why.clone()))
             }
             .Over => {}
@@ -273,7 +325,12 @@ fn App.is_over(mut s: App, j: Job) {
     let i: u64 = 0
     while i < s.sites.len() && s.sites[i].key != j.run.key { i += 1 }
     if i == s.sites.len() { return }
-    for id in j.ids { if !(s.sites[i].phase(id) is .Ready { .. }) { s.sites[i].put(id, .Still) } }
+    for old in j.ids {
+        let id = s.sites[i].now_called(old)
+        if !(s.sites[i].phase(id) is .Ready { .. }) { s.sites[i].put(id, .Still) }
+    }
+    // systemd may have more to say than Podman did: that one failed, and when.
+    if !s.sites[i].units.is_empty() { s.read_units(i) }
     // Those that only waited for one that failed say nothing of their own.
     for f in j.failed {
         if f.1.is_empty() { continue }
@@ -301,14 +358,33 @@ fn App.is_over(mut s: App, j: Job) {
             }
         }
         s.say("$name could not be $verb", more, true)
-        if !(j.run.what is .Delete) { s.offer("See its logs", .GoBox { site: i, id: f.0.clone() }) }
+        if !(j.run.what is .Delete) {
+            s.offer("See its logs", .GoBox { site: i, id: s.sites[i].now_called(f.0) })
+        }
         return
     }
     match j.run.what {
         .Stop => {
-            s.say("Stopped ${j.name}", "", false)
+            let too: Vec<str> = []
+            for o in j.others {
+                let id = s.sites[i].now_called(o)
+                if s.sites[i].find(id) is .Some(at) && !s.sites[i].projects[at.0].boxes[at.1].up() {
+                    too.push(move id)
+                }
+            }
+            let names = listed([s.sites[i].short(id) for id in too])
+            s.say(
+                "Stopped ${j.name}",
+                if too.is_empty() {
+                    ""
+                } else {
+                    "$names ${if too.len() == 1 { "needs" } else { "need" }} it, and stopped too"
+                },
+                false,
+            )
+            for id in j.ids { too.push(id.clone()) }
             s.offer("Start again", .Do {
-                site: i, what: .Start, of: .These { ids: j.ids.clone(), name: j.name.clone() }
+                site: i, what: .Start, of: .These { ids: move too, name: j.name.clone() }
             })
         }
         .Delete => s.say("Deleted ${j.name}", "Volumes are kept", false)

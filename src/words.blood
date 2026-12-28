@@ -143,7 +143,17 @@ pub fn state(c: berth.podman.Container, now: i64) -> (str, bool) {
             _ => (long(now - c.started), false)
         }
         .Stopped => {
-            if c.ended <= 0 { return ("never started", false) }
+            // systemd forgets when it last ran as soon as it is itself started anew.
+            if c.ended <= 0 {
+                return (
+                    if berth.quadlet.unit_in(c.id).is_empty() {
+                        "never started"
+                    } else {
+                        "not running"
+                    },
+                    false,
+                )
+            }
             // Told to stop, a program ends with one of these.
             if c.exit == 0 || c.exit == 130 || c.exit == 137 || c.exit == 143 {
                 ("stopped ${about(now - c.ended)} ago", false)

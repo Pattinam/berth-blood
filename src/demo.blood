@@ -130,6 +130,8 @@ pub struct World {
     priv gone: Vec<str> = []
     /// Images that were fetched, and containers made anew from them.
     priv got: Vec<str> = []
+    /// Unit files that were changed.
+    priv written: Vec<(str, str)> = []
     priv anew: Vec<str> = []
     /// Questions, and when they get their answers.
     priv due: Vec<(u64, berth.call.Call)> = []
@@ -142,6 +144,66 @@ pub fn World.new() -> World { World {} }
 priv fn World.state(w: World, id: str, up: bool, now: i64) -> (berth.podman.State, i64) {
     for x in w.states { if x.0 == id { return (x.1, x.2) } }
     if up { (.Running, now - 8040) } else { (.Stopped, now - 2 * 86400) }
+}
+
+/// The units of the demo's containers that belong to systemd.
+pub fn units(key: str, world: World) -> Vec<berth.quadlet.Unit> {
+    let root = "/home/you/.config/containers/systemd"
+    let out: Vec<berth.quadlet.Unit> = []
+    for g in groups(key) {
+        if !g.folder.is_empty() { continue }
+        let net = if g.project == "printer" { "printer-net" } else { g.project.clone() }
+        out.push(berth.quadlet.Unit {
+            path: "$root/${g.project}/${g.project}.network"
+            file: "${g.project}.network"
+            makes: .Network
+            service: "${g.project}-network.service"
+            text: "[Network]\nNetworkName=$net\n"
+            root: root.clone()
+            own: true
+            now: .Up
+            known: true
+        })
+        for b in g.boxes {
+            let text = "[Unit]\nDescription=${b.name}, for everyone at home\n\n[Container]\nImage=${b.image}\nContainerName=${b.name}\nNetwork=${g.project}.network\n"
+            if b.host > 0 {
+                text.push(
+                    "PublishPort=${if b.open { "" } else { "127.0.0.1:" }}${b.host}:${b.inside}\nVolume=${b.name}-data:/data\n"
+                )
+                text.push("Environment=TZ=UTC\nEnvironment=ADMIN_PASSWORD=only-for-the-demo\n")
+            } else { text.push("Volume=${b.name}-data:/data\n") }
+            text.push("\n[Service]\nRestart=always\n\n[Install]\nWantedBy=default.target\n")
+            out.push(berth.quadlet.Unit {
+                path: "$root/${g.project}/${b.name}.container"
+                file: "${b.name}.container"
+                makes: .Container
+                service: "${b.name}.service"
+                text: move text
+                root: root.clone()
+                own: true
+                now: .Up
+                known: true
+            })
+        }
+    }
+    for i in 0..out.len() {
+        for w in world.written { if w.0 == out[i].path { out[i].text = w.1.clone() } }
+    }
+    out
+}
+
+/// What `berth.quadlet.SAVE` does, with files that do not exist.
+pub fn save(mut w: World, u: berth.quadlet.Unit, text: str) -> berth.asks.Told {
+    let image = false
+    for l in text.lines() { if l.starts_with("Image=") { image = true } }
+    if u.makes is .Container && !image {
+        return berth.asks.Told {
+            code: 7, said: std.bytes.of_str("No Image or Rootfs key specified")[..].to_vec()
+        }
+    }
+    w.written.retain { x => x.0 != u.path }
+    w.written.push((u.path.clone(), text.clone()))
+    berth.asks.Told { code: 0 }
 }
 
 priv fn image_id(name: str) -> str {
@@ -187,6 +249,7 @@ pub fn listing(key: str, world: World, now: i64) -> berth.feed.News {
                 project: if own { g.project.clone() } else { "" }
                 folder: g.folder.clone()
                 service: if own { b.name.clone() } else { "" }
+                unit: if own { "" } else { "${b.name}.service" }
             })
         }
     }

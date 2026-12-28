@@ -88,9 +88,10 @@ pub fn Site.know(mut s: Site, all: Vec<berth.podman.Image>) {
 /// The containers of a project that run an older image than the one that has its name now.
 pub fn Site.behind(s: Site, p: berth.projects.Project) -> Vec<berth.podman.Container> {
     let out: Vec<berth.podman.Container> = []
-    for c in p.boxes {
-        if s.newest.get_view(c.image) is .Some(id) && id != c.image_id { out.push(c.clone()) }
-    }
+    for c in p.boxes { // One that is not there runs no image, neither old nor new.
+        if !c.image_id.is_empty() && s.newest.get_view(c.image) is .Some(id) && id != c.image_id {
+            out.push(c.clone())
+        } }
     out
 }
 
@@ -481,7 +482,7 @@ fn App.make_anew(mut s: App, i: u64, project: str) {
     }
     match to {
         .Compose { all } => s.compose(i, project, all, true)
-        .Units { all } => s.run_in_terminal("", berth.away.restart_units(s.sites[i].key, all))
+        .Units { .. } => s.begin(i, .Restart, .These { ids, name: project.clone() })
         .ByHand => {}
     }
 }

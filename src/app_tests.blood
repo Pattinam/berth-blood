@@ -47,6 +47,12 @@ pub fn Desk.press(mut d: Desk, keys: str) {
             "down" => .Down
             "up" => .Up
             "tab" => .Tab
+            "backspace" => .Backspace
+            "home" => .Home
+            "end" => .End
+            "delete" => .Delete
+            "left" => .Left
+            "right" => .Right
             "space" => .Space
             "pagedown" => .PageDown
             _ => .Char { ch: name.byte(0).to_u32() }
@@ -236,4 +242,123 @@ test "the cursor is in the box as soon as it opens, though it still moves" {
         d.type("tray")
         assert (if inside { d.s.find.value } else { d.s.settings_query.value }) == "tray"
     }
+}
+
+priv fn says(d: Desk) -> str { if d.s.notice is .Some(n) { n.text.clone() } else { "" } }
+priv fn edited(d: Desk) -> str { if d.s.edit is .Some(e) { e.whole() } else { "none" } }
+priv fn trouble(d: Desk) -> str { if d.s.edit is .Some(e) { e.trouble.clone() } else { "none" } }
+priv fn chosen(d: Desk) -> str {
+    if d.s.edit is .Some(e) { e.text[e.chosen().0..e.chosen().1].clone() } else { "none" }
+}
+/// The cursor goes to the beginning of the line that has this.
+priv fn to_line(mut d: Desk, what: str) {
+    d.press("ctrl-home")
+    for l in edited(d).lines() {
+        if l.contains(what) { return }
+        d.press("down")
+    }
+    assert false
+}
+
+test "a unit is shown and changed" {
+    let d = Desk.new()
+    // Of bakery compose has the say.
+    d.press("l enter tab tab e")
+    assert d.s.tab_on() is .Logs && d.s.edit is .None
+    assert says(d).ends_with(" has no unit file")
+    d.press("esc h j l enter tab tab")
+    assert d.s.tab_on() is .Unit
+    d.press("e")
+    let was = edited(d)
+    // To change it one has to see it.
+    assert was.contains("ADMIN_PASSWORD=only-for-the-demo")
+    // Its letters are written now, and do nothing else.
+    to_line(mut d, "TZ=UTC")
+    d.type("q")
+    assert d.s.jobs.is_empty() && edited(d) == was.replace("Environment=TZ", "qEnvironment=TZ")
+    d.press("ctrl-z")
+    assert edited(d) == was
+    d.press("end enter")
+    d.type("# one")
+    d.s.pasted("\r\n# two")
+    d.press("esc")
+    assert d.s.edit is .Some(_) && trouble(d).starts_with("It is not saved")
+    d.press("ctrl-s")
+    assert d.s.edit is .None && says(d) == "Saved printer.container"
+    if d.s.notice is .Some(n) { assert n.offer == "Restart printer" }
+    d.press("e")
+    assert edited(d) == was.replace("TZ=UTC\n", "TZ=UTC\n# one\n# two\n")
+    // Without its image it is no unit, and one Esc does not throw a change away.
+    to_line(mut d, "Image=")
+    d.type("#")
+    d.press("ctrl-s")
+    assert trouble(d).contains("No Image")
+    d.press("esc")
+    assert d.s.edit is .Some(_)
+    d.press("esc")
+    assert d.s.edit is .None
+    d.press("d")
+    assert says(d) == "printer belongs to systemd" && d.s.ask is .None
+}
+
+test "the editor writes, chooses and takes back" {
+    let d = Desk.new()
+    d.press("j l enter e")
+    let was = edited(d)
+    // The cursor keeps its column over a short line.
+    d.press("down end")
+    let home = "everyone at home"
+    d.press("down down up up")
+    d.type("!")
+    assert edited(d) == was.replace(home, "$home!")
+    // Letters in a row are one change, and so is what follows it.
+    d.type("!")
+    d.press("backspace backspace")
+    assert edited(d) == was
+    d.press("ctrl-z ctrl-z ctrl-z")
+    assert edited(d) == was
+    d.press("ctrl-y")
+    assert edited(d) == was.replace(home, "$home!!")
+    d.press("ctrl-z")
+    // Over the ends of lines, both ways.
+    d.press("delete")
+    assert edited(d) == was.replace("$home\n", home)
+    d.press("ctrl-z home backspace")
+    assert edited(d) == was.replace("[Unit]\n", "[Unit]")
+    d.press("ctrl-z ctrl-home shift-down shift-end")
+    assert chosen(d) == "[Unit]\nDescription=printer, for $home"
+    d.press("ctrl-x")
+    assert d.s.copy == "[Unit]\nDescription=printer, for $home"
+        && edited(d).starts_with("\n\n[Container]")
+    d.press("ctrl-v")
+    assert d.s.wants_paste
+    let back = d.s.copy.clone()
+    d.s.pasted(back)
+    d.look()
+    assert edited(d) == was
+    d.press("ctrl-a")
+    d.type("ē")
+    assert edited(d) == "ē\n"
+    d.press("left right backspace")
+    assert edited(d) == ""
+}
+
+test "what systemd stopped is still there" {
+    let d = Desk.new()
+    d.press("j l")
+    let before = d.s.sites[0].row.clone()
+    let .Listing { all, empty } = berth.demo.listing("", d.s.world, NOW) else { return }
+    let without = [c.clone() for c in all if c.name != "printer"]
+    let again = [c.clone() for c in all]
+    for i in 0..again.len() { if again[i].name == "printer" { again[i].id = "new" } }
+    let n = d.s.sites[0].projects[1].boxes.len()
+    // Podman has no such container any more.
+    let _ = d.s.hear(0, .Listing { all: without.clone(), empty: empty.clone() })
+    assert d.s.sites[0].row == "unit:printer.service" && d.s.sites[0].projects[1].boxes.len() == n
+    if d.s.chosen() is .Some(c) { assert !c.up() } else { assert false }
+    // Its new one is another to Podman, and the same to whoever looks at it.
+    let _ = d.s.hear(0, .Listing { all: again, empty: empty.clone() })
+    assert d.s.sites[0].row == "new" && d.s.sites[0].now_called(before) == "new"
+    let _ = d.s.hear(0, .Listing { all: without, empty })
+    assert d.s.sites[0].now_called("new") == "unit:printer.service"
 }

@@ -1,0 +1,179 @@
+/// Questions to a shell, here or on another computer through SSH: what systemd is asked and told,
+/// and the files of its units. The app writes them down; they are asked between two pictures, and
+/// nothing waits for them.
+namespace berth.asks
+
+/// What an answer is for.
+@derive(Eq)
+pub enum For {
+    /// All units of a computer.
+    Units
+    /// A job, by its number: systemd starts or stops something.
+    Tell { nth: u64 }
+    /// What a unit wrote: for the logs that were being read then, and a container by its place in
+    /// them.
+    Journal { reading: u64, who: u64 }
+    Save { path: str }
+}
+
+@derive(Eq)
+pub struct Ask {
+    /// The computer, by its key.
+    pub key: str
+    pub script: str
+    pub args: Vec<str> = []
+    /// What the script reads.
+    pub give: str = ""
+    pub to: For
+}
+
+pub struct Told {
+    /// 255: the computer was not reached.
+    pub code: i64
+    pub said: Vec<u8> = []
+    pub why: str = ""
+}
+
+pub fn Told.text(t: Told) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(t.said.view_of())
+    b.into_str_lossy()
+}
+
+pub fn unreached(why: str) -> Told { Told { code: 255, why: why.clone() } }
+
+priv struct Kid {
+    ask: Ask
+    child: std.sys.IoChild
+    said: std.bytes.Bytes
+    /// So much of what it reads was given.
+    given: u64
+    fed: bool
+    until: u64
+}
+
+/// Those on their way. Child processes have to be ended by whoever began them, so they live here
+/// and not in the app's state.
+pub struct Asks { all: Vec<Kid> }
+
+pub fn Asks.new() -> Asks { Asks { all: Vec.new_linear<Kid>() } }
+pub fn Asks.some(a: Asks) -> bool { a.all.len() > 0 }
+
+/// Systemd may take its time to stop something; more than this it does not get.
+const PATIENCE: u64 = 180_000_000_000
+
+/// The words of the command: a shell with the script, or `ssh` with all of it as one.
+pub fn command(a: Ask) -> Vec<str> {
+    let words: Vec<str> = [
+        "sh",
+        "-c",
+        ": \"$${XDG_RUNTIME_DIR:=/run/user/$$(id -u)}\"; export XDG_RUNTIME_DIR LC_ALL=C\n${a.script}",
+        "berth",
+    ]
+    for x in a.args { words.push(x.clone()) }
+    if a.key.is_empty() { return words }
+    let out: Vec<str> = [
+        "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o",
+        "ServerAliveInterval=10", "-o", "ServerAliveCountMax=2", "--", a.key.clone()
+    ]
+    out.push(std.text.join([berth.away.quote(w) for w in words], " "))
+    out
+}
+
+pub fn Asks.begin(mut k: Asks, move a: Ask, now: u64) -> bool needs { std.sys.Process } {
+    let words = command(a)
+    let c = std.sys.command(words[0])
+    for i in 1..words.len() { std.sys.arg(mut c, words[i]) }
+    let got = try std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true
+    })
+    match move got {
+        .Ok(child) => {
+            k.all.push_linear(Kid {
+                ask: move a
+                child: move child
+                said: std.bytes.Bytes.new()
+                given: 0
+                fed: false
+                until: now + PATIENCE
+            })
+            true
+        }
+        .Err(_) => false
+    }
+}
+
+/// Gives it what it reads, as far as it takes it now.
+priv fn feed(mut k: Kid) needs { std.sys.Process } {
+    if k.fed { return }
+    let all = std.bytes.of_str(k.ask.give)
+    while k.given < all.len() {
+        let n: i64 = try {
+            std.sys.IoChild.write_some(mut k.child, all.view_of()[k.given..])?.to_i64()
+        } catch { e =>
+            if e.kind is .WouldBlock { 0 } else { -1 }
+        }
+        if n == 0 { return }
+        // One that does not want it all has its reasons, and tells them.
+        if n < 0 { break }
+        k.given += n.to_u64()
+    }
+    std.sys.IoChild.close_stdin(mut k.child)
+    k.fed = true
+}
+
+/// Goes on with all of them, and hands out one that is done.
+pub fn Asks.next(mut k: Asks, now: u64) -> Option<(Ask, Told)> needs { std.sys.Process } {
+    let i: u64 = 0
+    while i < k.all.len() {
+        feed(mut k.all[i])
+        let more: i64 = 1
+        while more > 0 {
+            more = try {
+                std.sys.IoChild.read_stdout_within(
+                    mut k.all[i].child, mut k.all[i].said, 0,
+                )?.to_i64()
+            } catch { e =>
+                if e.kind is .TimedOut { -1 } else { 0 }
+            }
+        }
+        let late = now > k.all[i].until
+        if more < 0 && !late {
+            i += 1
+            continue
+        }
+        let got = try k.all.remove(i)
+        match move got {
+            .Err(_) => return .None
+            .Ok(kid) => {
+                let Kid { ask, child, said, .. } = move kid
+                if late {
+                    std.sys.IoChild.abort(move child)
+                    return .Some((move ask, unreached("it took too long")))
+                }
+                let end = try std.sys.IoChild.close(move child)
+                let t = match move end {
+                    .Ok(o) => Told {
+                        code: match o.status { .Code { code } => code.to_i64(), _ => -1 }
+                        said: said.view_of().to_vec()
+                        why: o.stderr.clone()
+                    }
+                    .Err(_) => unreached("it ended in the middle")
+                }
+                if !ask.key.is_empty() && t.code == 255 {
+                    t = unreached("${ask.key} cannot be reached")
+                }
+                return .Some((move ask, move t))
+            }
+        }
+    }
+    .None
+}
+
+pub fn Asks.close(move k: Asks) needs { std.sys.Process } {
+    let Asks { all } = move k
+    all.drain_with { move kid =>
+        let Kid { child, .. } = move kid
+        std.sys.IoChild.abort(move child)
+    }
+}

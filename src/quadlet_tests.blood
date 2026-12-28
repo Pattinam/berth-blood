@@ -1,0 +1,275 @@
+/// Units of systemd: what is read of them, what is made of it, and the scripts at real shells.
+namespace berth.quadlet_tests
+
+priv fn file(head: str, path: str, text: str) -> str {
+    "@@file $head ${text.len()} 1-2 0 ${"/home/you/units".len()} $path\n$text\n"
+}
+
+priv fn said() -> Vec<u8> {
+    let web = "[Container]\nImage=localhost/web:1\nContainerName=shop-%N\nNetwork=shop.network:ip=10.0.0.2\n# Volume=no.volume:/x\nVolume=shop-data.volume:/data\nVolume=/etc/x:/x\nVolume=cache:/cache\nEnvironment=A=1 \\\n  B=ē\n[Install]\nWantedBy=default.target\n"
+    let all = std.text.join([
+        file("own 1700000000", "/home/you/units/shop/web.container", web),
+        file("own 5", "/home/you/units/shop/shop.network", "[Network]\n"),
+        file("own 5", "/home/you/units/shop/shop-data.volume", "[Volume]\nVolumeName=data\n"),
+        file(
+            "own 5", "/home/you/units/lamp.container", "[Container]\nImage=x\nServiceName=light\n",
+        ),
+        file("other 5", "/home/you/units/many@.container", "[Container]\nImage=x\n"),
+        "@@units\nId=web.service\nSourcePath=/home/you/units/shop/web.container\nActiveState=active\nExecMainStatus=0\nInactiveEnterTimestamp=\nNeedDaemonReload=yes\n\nId=light.service\nSourcePath=x\nActiveState=failed\nExecMainStatus=125\nInactiveEnterTimestamp=@1700000100\nNeedDaemonReload=no\n\nId=else.service\nSourcePath=y\nActiveState=active\n",
+    ], "")
+    std.bytes.of_str(all)[..].to_vec()
+}
+
+priv fn units() -> Vec<berth.quadlet.Unit> { berth.quadlet.parse(said()) ?? Vec.new() }
+
+test "units are read with what systemd says" {
+    let all = units()
+    assert all.len() == 5
+    let web = all[0].clone()
+    assert web.service == "web.service" && web.called() == "shop-web" && web.now is .Up
+    assert web.own && web.old && web.known && web.by_itself()
+    assert web.root == "/home/you/units"
+    // Not a folder, and not what is only a remark.
+    let v = berth.quadlet.volumes(web, all)
+    assert v.len() == 2 && v[0] == "data" && v[1] == "cache"
+    assert web.text.contains("B=ē")
+    let n = web.names(all)
+    assert n.len() == 2 && n[0].file == "shop.network" && n[1].file == "shop-data.volume"
+    assert all[1].service == "shop-network.service" && all[1].called() == "systemd-shop"
+    assert all[3].service == "light.service" && all[3].now is .Failed && all[3].exit == 125
+    assert !all[4].own
+    assert berth.quadlet.parse(std.bytes.of_str("sh: not found")[..].to_vec()) is .None
+    assert (berth.quadlet.parse(std.bytes.of_str("@@units\n")[..].to_vec()) ?? all).is_empty()
+}
+
+test "what does not run is there as stopped" {
+    let all = units()
+    let gone = berth.quadlet.missing(all, [])
+    // One file for many stands for none of them.
+    assert gone.len() == 2 && gone[0].name == "shop-web" && gone[1].name == "systemd-lamp"
+    assert gone[0].networks.len() == 1 && gone[0].networks[0] == "systemd-shop"
+        && gone[0].state is .Stopped
+    assert gone[1].exit == 125 && gone[1].ended == 1700000100
+    assert berth.quadlet.unit_in(gone[1].id) == "light.service"
+    let there = gone[0].clone()
+    there.id = "1"
+    there.unit = "web.service"
+    assert berth.quadlet.missing(all, [there]).len() == 1
+}
+
+test "quadlet's words are put plainly" {
+    for (was, plain) in [
+        (
+            "converting \"web.container\": unsupported key 'Imgae' in group 'Container' in web.container",
+            "Unsupported key 'Imgae' in group 'Container'",
+        ),
+        (
+            "converting \"web.container\": no Image or Rootfs key specified",
+            "No Image or Rootfs key specified",
+        ),
+        (
+            "converting \"db.container\": requested Quadlet unit a.network was not found",
+            "\"db.container\": requested Quadlet unit a.network was not found",
+        ),
+        (
+            "error loading \"web.container\", file contains line 1: “[Container” which is not a key-value pair, group, or comment",
+            "Line 1: “[Container” is no key with a value, and no title",
+        ),
+        (
+            "Warning: web.container specifies the image \"x\" which not a fully qualified image name. This is not ideal for performance",
+            "Web.container specifies the image \"x\" which not a fully qualified image name",
+        ),
+    ] { assert berth.quadlet.plainly(was, "web.container") == plain }
+    let log = "{\"MESSAGE\":[104,105],\"__REALTIME_TIMESTAMP\":\"1798491483761739\"}\n{\"MESSAGE\":\"2026-12-28 21:10:47.46 +0000 UTC m=+0.119 container died d77e\",\"__REALTIME_TIMESTAMP\":\"1798491483761740\"}\n{\"MESSAGE\":\"2026-12-28 21:10:47 order 7\",\"__REALTIME_TIMESTAMP\":\"1798491483762000\"}\n"
+    let all = berth.quadlet.journal(log)
+    assert all.len() == 2 && all[0].at == 1798491483761 && all[0].text == "hi"
+        && all[1].text == "2026-12-28 21:10:47 order 7"
+}
+
+test "who failed is told from who did not" {
+    let t = berth.asks.Told {
+        code: 1
+        said: std.bytes.of_str(
+            "A dependency job failed\n@@ web.service\nweb is ready\nError: no such image\nweb.service: Main process exited\n@@ db.service\n"
+        )[..].to_vec()
+    }
+    let f = berth.quadlet.failed(t, ["web.service", "db.service", "lamp.service"])
+    assert f.len() == 2 && f[0].0 == "web.service" && f[0].1 == "no such image"
+    assert f[1].0 == "db.service" && f[1].1 == "A dependency job failed"
+    let all = berth.quadlet.failed(berth.asks.unreached("attic cannot be reached"), ["a", "b"])
+    assert all.len() == 2 && all[1].1 == "attic cannot be reached"
+    assert berth.quadlet.failed(berth.asks.Told { code: 0 }, ["a"]).is_empty()
+}
+
+test "secrets in a unit are veiled and nothing else" {
+    for (line, shown) in [
+        ("Environment=TZ=UTC", "Environment=TZ=UTC"),
+        ("Environment=ADMIN_PASSWORD=hunter2", "Environment=ADMIN_PASSWORD=••••••••"),
+        (
+            "Environment=\"DB_PASSWORD=two words\" TZ=UTC",
+            "Environment=\"DB_PASSWORD=•••••••• TZ=UTC",
+        ),
+        ("Secret=db-key,type=env", "Secret=db-key,type=env"),
+        ("PublishPort=8080:80", "PublishPort=8080:80"),
+        ("Exec=serve --token=abc --port=80", "Exec=serve --token=•••••••• --port=80"),
+        ("Environment=API_TOKEN=abc COLOUR=green", "Environment=API_TOKEN=•••••••• COLOUR=green"),
+        (
+            "Environment=\"DB_PASSWORD=a b c\" \"X=1 2\"",
+            "Environment=\"DB_PASSWORD=•••••••• \"X=1 2\"",
+        ),
+        ("  SESSION_SECRET=x \\", "  SESSION_SECRET=•••••••• \\"),
+        ("Environment=URL=postgres://me:pw@db/x", "Environment=URL=••••••••"),
+        ("Image=docker.io/library/key:1", "Image=docker.io/library/key:1"),
+        ("[Container]", "[Container]"),
+        ("", ""),
+    ] { assert berth.quadlet.veiled(line) == shown }
+}
+
+/// One question to a shell, and its whole answer.
+priv fn ask(a: berth.asks.Ask) -> berth.asks.Told needs { std.sys.Process, std.sys.Clock } {
+    let k = berth.asks.Asks.new()
+    let out = berth.asks.unreached("not begun")
+    if k.begin(a.clone(), std.sys.Clock.now()) {
+        let until = std.sys.Clock.now() + 60_000_000_000
+        loop {
+            if k.next(std.sys.Clock.now()) is .Some(x) {
+                out = x.1.clone()
+                break
+            }
+            if std.sys.Clock.now() > until { break }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+    }
+    k.close()
+    out
+}
+
+test "a shell is given its words and what it reads, and says how it ended" {
+    provide { std.sys.Host } {
+        // More than a pipe holds at once, both ways.
+        let much = ""
+        for i in 0..30000u64 { much.push("line $i\n") }
+        let t = ask(berth.asks.Ask {
+            key: ""
+            script: "printf '%s|' \"$@\"; cat; echo no >&2; exit 7"
+            args: ["it's \"50%\" \\ \\\\ ē", "", "a b"]
+            give: much.clone()
+            to: .Units
+        })
+        assert t.code == 7 && t.why.trim() == "no"
+        assert t.text() == "it's \"50%\" \\ \\\\ ē||a b|$much"
+        // One that reads nothing ends as well.
+        assert ask(berth.asks.Ask { key: "", script: "exit 3", give: much, to: .Units }).code == 3
+    }
+}
+
+/// What goes through SSH is read by the login shell first, whichever that is.
+test "scripts reach the other side as they are" {
+    provide { std.sys.Host } {
+        for script in [
+            berth.quadlet.READ, berth.quadlet.SAVE, berth.quadlet.TELL, berth.quadlet.JOURNAL
+        ] {
+            assert !script.contains("\\\\") && !script.contains("\\'")
+            for shell in ["sh", "bash", "fish"] {
+                let t = ask(berth.asks.Ask {
+                    key: ""
+                    script: "command -v \"$1\" > /dev/null || exit 9; exec \"$1\" -c \"$2\""
+                    args: [shell.clone(), "printf %s ${berth.away.quote(script)}"]
+                    to: .Units
+                })
+                assert t.code == 9 || t.text() == script
+            }
+        }
+    }
+}
+
+priv fn read(key: str) -> Vec<berth.quadlet.Unit> needs { std.sys.Process, std.sys.Clock } {
+    berth.quadlet.parse(ask(berth.asks.Ask {
+        key: key.clone(), script: berth.quadlet.READ, to: .Units
+    }).said) ?? Vec.new()
+}
+
+priv fn one(key: str, file: str) -> berth.quadlet.Unit needs { std.sys.Process, std.sys.Clock } {
+    let all = [u.clone() for u in read(key) if u.file == file]
+    assert all.len() == 1
+    all[0].clone()
+}
+
+priv fn tell(
+    key: str, words: Vec<str>,
+) -> Vec<(str, str)> needs { std.sys.Process, std.sys.Clock } {
+    berth.quadlet.failed(
+        ask(berth.asks.Ask {
+            key: key.clone(), script: berth.quadlet.TELL, args: words.clone(), to: .Units
+        }),
+        words.view_of()[1..].to_vec(),
+    )
+}
+
+priv fn save(
+    key: str, u: berth.quadlet.Unit, text: str,
+) -> str needs { std.sys.Process, std.sys.Clock } {
+    berth.quadlet.refused(
+        ask(berth.asks.Ask {
+            key: key.clone()
+            script: berth.quadlet.SAVE
+            args: [u.path.clone(), u.root.clone(), u.mark.clone()]
+            give: text.clone()
+            to: .Units
+        }),
+        u.file,
+    )
+}
+
+/// `tools/test-computer.sh tools/blood-local.sh test berth.quadlet_tests`
+test "real units start, stop and are changed" {
+    provide { std.sys.Host } {
+        let .Some(key) = std.sys.Env.var("BERTH_TEST_COMPUTER") else { return }
+        let web = one(key, "web.container")
+        assert web.now is .Up && one(key, "db.container").now is .Up && web.by_itself()
+
+        // Stopped by systemd it stays so, though its file says that it starts again always.
+        assert tell(key, ["stop", "web.service", "db.service"]).is_empty()
+        std.sys.Clock.sleep(std.time.millis(500))
+        assert one(key, "web.container").now is .Down && one(key, "db.container").now is .Down
+        assert one(key, "web.container").ended > 1700000000
+        // web brings db with it.
+        assert tell(key, ["start", "web.service"]).is_empty()
+        assert one(key, "db.container").now is .Up
+
+        let failed = tell(key, ["start", "web.service", "lamp.service"])
+        assert failed.len() == 1 && failed[0].0 == "lamp.service"
+            && failed[0].1.contains("no-such-lamp")
+        assert one(key, "lamp.container").now is .Failed && one(key, "lamp.container").exit == 125
+        let log = berth.quadlet.journal(ask(berth.asks.Ask {
+            key: key.clone()
+            script: berth.quadlet.JOURNAL
+            args: ["lamp.service", "50"]
+            to: .Units
+        }).text())
+        assert std.text.join([l.text.clone() for l in log], "\n").contains("no-such-lamp")
+
+        // A mistake is found before anything is written.
+        assert save(
+            key, web, web.text.replace("Image=", "Imgae="),
+        ).contains("Unsupported key 'Imgae'")
+        assert save(key, web, web.text.replace("[Container]", "[Container")).contains("no title")
+        assert save(
+            key, web, web.text.replace("shop.network", "gone.network"),
+        ).contains("gone.network was not found")
+        assert one(key, "web.container").text == web.text
+        // So is one that hurts another file.
+        assert save(key, one(key, "shop.network"), "[Network]\nNope=1\n").contains("Nope")
+
+        let new = web.text.replace(
+            "COLOUR=green", "COLOUR=blue\n# it's \"50%\" \\ \\\\ ē $$HOME `id` \\'",
+        )
+        assert new != web.text && save(key, web, new) == ""
+        let now = one(key, "web.container")
+        assert now.text == new && now.known && !now.old
+        // The one who read it before must read it again.
+        assert save(key, web, web.text).contains("Someone else")
+        assert tell(key, ["restart", "web.service"]).is_empty()
+        assert save(key, now, now.text.replace("[Service]", "[Service]\n")) == ""
+    }
+}

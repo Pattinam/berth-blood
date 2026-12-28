@@ -46,7 +46,7 @@ pub fn Section.about(s: Section) -> str {
 
 /// The lists that scroll.
 @derive(Copy, Eq)
-pub enum List { Side, Boxes, Logs, Found, Shelf }
+pub enum List { Side, Boxes, Logs, Found, Shelf, Lines }
 
 /// A setting and its new value.
 @derive(Copy, Eq)
@@ -118,6 +118,12 @@ pub enum Msg {
     /// The settings of a container.
     Details { site: u64, id: str }
     CloseBox
+    /// The file of the chosen container's unit, to be changed; of one that is not chosen yet.
+    EditUnit
+    UnitOf { site: u64, id: str }
+    OpenFile { path: str }
+    Write { w: Writing }
+    Save
     NextTab
     ToTab { t: Tab }
     ToGraph { g: Graph }
@@ -205,6 +211,13 @@ pub struct Site {
     pub empty: Vec<str> = []
     pub room: berth.podman.Room = berth.podman.Room { memory: 0, free: 0 }
     pub uses: Vec<Use> = []
+    pub listed: Listed = Listed {}
+    /// The files by which systemd makes containers.
+    pub units: Vec<berth.quadlet.Unit> = []
+    pub units_reading: bool = false
+    pub units_again: bool = false
+    /// Containers that went, by their ids, and the ids of those that are what they were.
+    moved: Map<str, str>
     pub project: str = ""
     /// The container chosen, by its id.
     pub row: str = ""
@@ -233,6 +246,8 @@ fn Site.new(key: str, seen: berth.prefs.Seen) -> Site {
         berth.podman.Details>()
         looked: Map.new<str
         i64>()
+        moved: Map.new<str
+        str>()
         newest: Map.new<str
         str>()
     }
@@ -346,6 +361,17 @@ pub struct App {
     dropping: Option<Dropping> = .None
     copying: Option<Copying> = .None
     pub fetching: Option<Fetching> = .None
+    /// Questions to a shell that are to be asked.
+    pub asks: Vec<berth.asks.Ask> = []
+    /// Some are on their way.
+    pub asking: bool = false
+    /// A unit's file that is being changed.
+    pub edit: Option<Edit> = .None
+    told_at_once: Option<(berth.asks.Ask, berth.asks.Told)> = .None
+    /// The sheet went by itself: the keys go back to the list.
+    unwritten: bool = false
+    /// The clipboard is wanted for it.
+    pub wants_paste: bool = false
 
     /// The deck begins with this stack.
     pub slide: u64 = 0
@@ -392,6 +418,8 @@ pub struct App {
     pub aside: u64 = 0
     /// What the logs are of: the containers, and when each was started.
     pub log_of: Vec<(str, i64)> = []
+    /// Which reading of the logs it is.
+    pub reading: u64 = 0
     /// The next line begins them anew; until then the old ones stay on screen.
     pub anew: bool = false
 
@@ -664,6 +692,7 @@ pub fn App.hear(mut s: App, i: u64, n: berth.feed.News) -> bool {
     match n {
         .Found => {
             s.sites[i].measured = false
+            s.read_units(i)
             // One of ours may be waiting for it: a page that is open, or the settings of a
             // container.
             true
@@ -683,15 +712,10 @@ pub fn App.hear(mut s: App, i: u64, n: berth.feed.News) -> bool {
             i == s.at
         }
         .Listing { all, empty } => {
-            s.listing(i, all, empty)
-            if i == s.at {
-                s.look_at_logs()
-                s.follow_box()
-                s.look_closely()
-                // Another container may use what was free, or have left what it used.
-                s.read_stores(true)
-            }
-            s.settle()
+            s.sites[i].listed = Listed { all: all.clone(), empty: empty.clone() }
+            s.arrange(i)
+            s.arranged(i)
+            if !s.sites[i].units.is_empty() { s.read_units(i) }
             true
         }
         .Figures { all } => {
@@ -709,6 +733,33 @@ pub fn App.hear(mut s: App, i: u64, n: berth.feed.News) -> bool {
             true
         }
     }
+}
+
+/// What follows when another list is there.
+fn App.arranged(mut s: App, i: u64) {
+    if i == s.at {
+        s.look_at_logs()
+        s.follow_box()
+        s.look_closely()
+        // Another container may use what was free, or have left what it used.
+        s.read_stores(true)
+    }
+    s.settle()
+}
+
+/// Puts together what Podman lists and what systemd could start.
+fn App.arrange(mut s: App, i: u64) {
+    let all = s.sites[i].listed.all.clone()
+    let empty = s.sites[i].listed.empty.clone()
+    for c in berth.quadlet.missing(s.sites[i].units, all) { all.push(c.clone()) }
+    s.sites[i].carry_over(all)
+    s.listing(i, all, empty)
+}
+
+/// When a container last began; or ended, if only its unit is there: then there is something new to
+/// read.
+priv fn when(c: berth.podman.Container) -> i64 {
+    if berth.quadlet.unit_in(c.id).is_empty() { c.started } else { c.ended }
 }
 
 fn App.listing(mut s: App, i: u64, all: Vec<berth.podman.Container>, empty: Vec<str>) {
@@ -858,7 +909,7 @@ pub fn App.look_at_logs(mut s: App) {
     if !s.still && !(s.sites[s.at].feed.link is .Up) { return }
     let of: Vec<(str, i64)> = []
     if s.sites[s.at].at() is .Some(i) {
-        for c in s.sites[s.at].projects[i].boxes { of.push((c.id.clone(), c.started)) }
+        for c in s.sites[s.at].projects[i].boxes { of.push((c.id.clone(), when(c))) }
     }
     let same = of.len() == s.log_of.len()
     let anew = false
@@ -884,6 +935,19 @@ pub fn App.look_at_logs(mut s: App) {
     if s.only >= of.len().to_i64() { s.only = -1 }
     s.log_of = move of
     s.read_logs = true
+    s.reading += 1
+    // Those that only systemd knows have their last words in its journal.
+    if !s.still { for who in 0..s.log_of.len() {
+        let unit = berth.quadlet.unit_in(s.log_of[who].0)
+        if !unit.is_empty() {
+            s.asks.push(berth.asks.Ask {
+                key: s.sites[s.at].key.clone()
+                script: berth.quadlet.JOURNAL
+                args: [move unit, "${std.num.min(s.prefs.lines, 300)}"]
+                to: .Journal { reading: s.reading, who }
+            })
+        }
+    } }
     s.log_top = 0.0
     if s.still { berth.demo.logs(mut s) }
 }
@@ -1054,6 +1118,7 @@ priv fn near(now: u64, by: i64, n: u64) -> u64 {
 /// Where the text boxes are, for the keyboard to go to: a part is named by all that it lies in.
 pub const LOG_BOX: [str; 7] = ["berth", "page", "body", "project", "logs-head", "search", "log-box"]
 pub const OPEN_LOG_BOX: [str; 7] = ["berth", "page", "body", "open", "tabs", "search", "log-box"]
+pub const EDIT_BOX: [str; 5] = ["berth", "unit-sheet", "place", "card", "lines"]
 pub const DETAIL_BOX: [str; 7] = ["berth", "page", "body", "open", "tabs", "search", "detail-box"]
 pub const SHELF_BOX: [str; 7] = [
     "berth", "page", "shelf-place", "shelf", "head", "search", "shelf-box"
@@ -1072,6 +1137,14 @@ priv fn place(path: [str]) -> ui.Id {
 pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let last_g = s.g_at
     if !(msg is .Ready | .Demo | .Size { .. }) { s.g_at = 0 }
+    if s.editing(msg, mut cmds) {
+        s.settle()
+        return
+    }
+    if s.unwritten {
+        s.unwritten = false
+        s.rest(mut cmds)
+    }
     match move msg {
         .Quit => s.quit = true
         .CloseWindow => if s.stays() { s.goes_away() } else { s.quit = true }
@@ -1112,6 +1185,7 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             .Found => s.found_top += dy
             .Shelf => s.shelf_top += dy
             .Logs => s.move_logs(dy)
+            .Lines => {}
         }
         .Site { i } => {
             s.leave_all(mut cmds)
@@ -1203,7 +1277,22 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.open_box()
         }
         .CloseBox => s.close_box()
-        .NextTab => if s.drawer { s.tab = if s.tab is .Logs { .Settings } else { .Logs } }
+        .EditUnit => s.edit_unit(mut cmds)
+        .UnitOf { site, id } => {
+            s.leave_all(mut cmds)
+            s.go_to(site)
+            s.choose_box(id)
+            s.edit_unit(mut cmds)
+        }
+        // Only while a file is changed; see `App.editing`.
+        .OpenFile { .. } | .Write { .. } | .Save => {}
+        .NextTab => if s.drawer {
+            s.tab = match s.tab_on() {
+                .Logs => .Settings
+                .Settings if s.chosen_unit() is .Some(_) => .Unit
+                _ => .Logs
+            }
+        }
         .ToTab { t } => s.tab = t
         .ToGraph { g } => s.graph = g
         .Range { m } => s.range = m
@@ -1298,7 +1387,7 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if clear {
                 if !(s.page is .Projects) {
                     s.shelf_query.set("")
-                } else if s.drawer && s.tab is .Settings {
+                } else if s.drawer && !(s.tab_on() is .Logs) {
                     s.detail_query.set("")
                 } else if !s.query.value.is_empty() {
                     s.query.set("")
@@ -1406,7 +1495,9 @@ fn App.search_place(s: App) -> ui.Id {
         place(SHELF_BOX)
     } else if !s.drawer {
         place(LOG_BOX)
-    } else if s.tab is .Settings {
+    } else if s.tab_on() is .Unit {
+        ui.Id.none()
+    } else if s.tab_on() is .Settings {
         place(DETAIL_BOX)
     } else {
         place(OPEN_LOG_BOX)

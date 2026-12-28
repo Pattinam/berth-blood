@@ -118,6 +118,7 @@ pub struct Run {
     pub over: bool = false
 }
 
+/// Of no containers, too: then it is over at once.
 pub fn Run.new(nth: u64, key: str, what: What, ids: Vec<str>) -> Run {
     let first: At = if what is .Pause | .Resume {
         .Turning

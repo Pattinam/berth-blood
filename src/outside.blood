@@ -40,7 +40,7 @@ pub fn wires(s: berth.app.App) -> Vec<i32> {
 
 /// So many milliseconds until berth looks by itself, if no socket wakes it before.
 pub fn pause(s: berth.app.App) -> i64 {
-    if !s.leaving.is_empty() || !s.calls.is_empty() { return 40 }
+    if !s.leaving.is_empty() || !s.calls.is_empty() || !s.asks.is_empty() || s.asking { return 40 }
     // Nobody answered at the socket: that is an answer too, and wakes nobody.
     for a in s.asked { if !a.wire.waits() { return 40 } }
     for j in s.jobs { if j.run.rests() { return 40 } }
@@ -202,7 +202,10 @@ priv fn hear(mut s: berth.app.App) -> bool needs { std.sys.Net, std.sys.Fs, std.
 
 /// Whether there is something new to draw.
 pub fn turn(
-    mut s: berth.app.App, mut kids: berth.ssh.Kids, files: berth.prefs.Files,
+    mut s: berth.app.App,
+    mut kids: berth.ssh.Kids,
+    mut asks: berth.asks.Asks,
+    files: berth.prefs.Files,
 ) -> bool needs { std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process } {
     clock(mut s)
     let new = false
@@ -244,7 +247,10 @@ pub fn turn(
             if s.leaving[i].hurry() { i += 1 } else { let _ = s.leaving.remove(i) ?? break }
         }
         if s.read_logs {
-            let ids = [x.0.clone() for x in s.log_of]
+            let ids = [
+                if berth.quadlet.unit_in(x.0).is_empty() { x.0.clone() } else { "" }
+                for x in s.log_of
+            ]
             for i in 0..s.sites.len() {
                 if i != s.at || s.away { s.sites[i].feed.end_logs() } else if s.span is .Some(x) {
                     if s.only >= 0 && s.only < ids.len().to_i64() {
@@ -253,6 +259,16 @@ pub fn turn(
                 } else { s.sites[i].feed.follow(ids, s.prefs.lines) }
             }
         }
+        for a in std.mem.take(mut s.asks) {
+            if !asks.begin(a.clone(), s.ns) {
+                s.told(a, berth.asks.unreached("no shell could be started"))
+            }
+        }
+        while asks.next(s.ns) is .Some(x) {
+            s.told(x.0, x.1)
+            new = true
+        }
+        s.asking = asks.some()
         send(mut s)
         if hear(mut s) { new = true }
         if s.keep_prefs {
