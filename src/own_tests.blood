@@ -1,0 +1,63 @@
+/// What the kernel tells of a program, read as `own.blood` does.
+namespace berth.own_tests
+
+priv const XE: str = "pos:\t0\ndrm-driver:\txe\ndrm-client-id:\t7\ndrm-pdev:\t0000:00:02.0\ndrm-total-gtt:\t4000 KiB\ndrm-resident-gtt:\t3188 KiB\ndrm-resident-system:\t0\ndrm-cycles-rcs:\t1000\ndrm-total-cycles-rcs:\t50000\ndrm-cycles-bcs:\t10\ndrm-total-cycles-bcs:\t50000\n"
+priv const AMD: str = "drm-driver:\tamdgpu\ndrm-client-id:\t3\ndrm-pdev:\t0000:03:00.0\ndrm-memory-vram:\t24 MiB\ndrm-memory-gtt:\t1024 KiB\ndrm-engine-gfx:\t2000000000 ns\ndrm-engine-dec:\t0 ns\ndrm-engine-capacity-dec:\t2\n"
+
+priv fn at(ms: i64, files: Vec<str>) -> berth.own.Look {
+    berth.own.Look { at: ms, card: berth.own.card(files) }
+}
+
+test "a card that counts cycles is read" {
+    // The same client under two numbers counts once.
+    let a = at(8000, [XE.clone(), XE.clone(), "pos:\t0\n"])
+    let .Some(c) = a.card else { assert false; return }
+    assert c.driver == "xe" && c.memory == 3188 * 1024
+    let b = at(9000, [
+        XE.replace(
+            "cycles-rcs:\t50000", "cycles-rcs:\t60000",
+        ).replace("drm-cycles-rcs:\t1000", "drm-cycles-rcs:\t3500")
+    ])
+    let .Some(s) = b.since(a) else { assert false; return }
+    assert s.card == 25.0
+}
+
+test "a card that counts time is read" {
+    let a = at(1000, [AMD.clone()])
+    let .Some(c) = a.card else { assert false; return }
+    assert c.memory == 25 * 1048576
+    // One of two decoders was busy for half of the two seconds; so was a quarter of the drawing.
+    let b = at(3000, [
+        AMD.replace("gfx:\t2000000000", "gfx:\t2500000000").replace("dec:\t0", "dec:\t1000000000")
+    ])
+    let .Some(s) = b.since(a) else { assert false; return }
+    assert s.card == 25.0
+}
+
+test "a card that tells nothing is no zero" {
+    assert berth.own.card(["pos:\t0\nflags:\t02\n"]) is .None
+    assert berth.own.card(["drm-driver:\tnew\ndrm-client-id:\t1\n"]) is .None
+}
+
+test "time is read whatever the program is called" {
+    assert berth.own.ticks("12 (a) b) S 1 2 3 4 5 6 7 8 9 10 17 8 0 0 20") == 250_000_000
+    assert berth.own.ticks("nothing") == 0
+}
+
+test "half and nearly all of the answers" {
+    let all: Vec<u64> = [9, 1, 5, 3, 7]
+    assert berth.own.within(all, 50) == 5 && berth.own.within(all, 99) == 9
+        && berth.own.within([], 50) == 0
+}
+
+test "this very program is read" {
+    provide { std.sys.Host } {
+        let .Some(a) = berth.own.look(1000, true) else { return }
+        assert a.memory > 1048576 && a.most >= a.memory / 2 && a.threads > 0 && a.files > 2
+        let begun = std.sys.Clock.now()
+        while std.sys.Clock.now() - begun < 120_000_000 {}
+        let .Some(b) = berth.own.look(1120, false) else { assert false; return }
+        let .Some(s) = b.since(a) else { assert false; return }
+        assert s.cpu > 30.0
+    }
+}

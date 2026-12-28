@@ -7,14 +7,15 @@ namespace berth.app
 pub enum Pane { Projects, Boxes }
 
 @derive(Copy, Eq, Show)
-pub enum Section { Appearance, Reading, Computers, Keys, About }
+pub enum Section { Appearance, Reading, Usage, Computers, Keys, About }
 
-pub const SECTIONS: [Section; 5] = [.Appearance, .Reading, .Computers, .Keys, .About]
+pub const SECTIONS: [Section; 6] = [.Appearance, .Reading, .Usage, .Computers, .Keys, .About]
 
 pub fn Section.name(s: Section) -> str {
     match s {
         .Appearance => "Appearance"
         .Reading => "Figures and logs"
+        .Usage => "Usage"
         .Computers => "Computers"
         .Keys => "Keys"
         .About => "About"
@@ -25,6 +26,7 @@ pub fn Section.icon(s: Section) -> str {
     match s {
         .Appearance => "palette"
         .Reading => "layers"
+        .Usage => "pulse"
         .Computers => "tower"
         .Keys => "keyboard"
         .About => "info"
@@ -35,6 +37,7 @@ pub fn Section.about(s: Section) -> str {
     match s {
         .Appearance => "Themes, text size, rows and movement"
         .Reading => "How often berth looks, and how much it shows"
+        .Usage => "What berth itself needs, and how quickly it answers"
         .Computers => "Where your containers run"
         .Keys => "Everything can be done from the keyboard"
         .About => "Version, licence and thanks"
@@ -43,7 +46,7 @@ pub fn Section.about(s: Section) -> str {
 
 /// The lists that scroll.
 @derive(Copy, Eq)
-pub enum List { Side, Boxes, Logs, Found }
+pub enum List { Side, Boxes, Logs, Found, Shelf }
 
 /// A setting and its new value.
 @derive(Copy, Eq)
@@ -60,10 +63,14 @@ pub enum Set {
     Empty
     Connect { i: u64 }
     Forget { i: u64 }
+    /// A terminal by its place among `berth.away.TERMINALS`; -1: the first there is.
+    Terminal { i: i64 }
+    Tray { v: berth.prefs.Tray }
 }
 
 pub enum Msg {
     Quit
+    CloseWindow
     Size { w: f32, h: f32, focused: bool }
     /// A socket has something to say, or it is time to look.
     Ready
@@ -86,10 +93,61 @@ pub enum Msg {
     Box { id: str, twice: bool }
     /// Only the logs of this container; -1: of all.
     Only { who: i64 }
+    ToPage { page: Page }
+    /// To what is on one of the computers.
+    Do { site: u64, what: berth.act.What, of: Of }
+    /// The same from a button, with what is seen now.
+    Want { what: berth.act.What, of: Of }
+    StartStop
+    /// By a key, to what is chosen.
+    Chosen { what: berth.act.What }
+    PauseKey
+    Delete
+    /// Everything that can be done with what is chosen; of the project, or of what the keys are in.
+    Menu { project: bool }
+    Yes
+    No
+    TakeOffer
+    CloseNotice
+    Shell
+    ShellIn { site: u64, id: str }
+    Folder
+    OpenFolder { path: str }
+    /// Compose makes the project anew.
+    Compose { site: u64, name: str }
+    /// The settings of a container.
+    Details { site: u64, id: str }
+    CloseBox
+    NextTab
+    ToTab { t: Tab }
+    ToGraph { g: Graph }
+    /// Minutes of the past.
+    Range { m: i64 }
+    Draw { at: f32, part: Drawn }
+    Span { by: i64 }
+    EndSpan
+    RevealAll
+    Reveal { name: str }
+    Pick
+    PickAt { i: u64 }
+    PickNameless
+    CopyPicked
+    /// Only the answer to a question leads there.
+    DeletePicked
+    PageBy { by: f32 }
+    /// Text larger (1), smaller (-1), or of the usual size.
+    TextBy { by: i64 }
+    /// The deck, slid so that this stack is the first.
+    Slide { to: u64 }
+    SearchSettings
+    Shelfing { change: ui.FieldChange }
+    Detailing { change: ui.FieldChange }
+    SettingsQuery { change: ui.FieldChange }
     OpenOne
     Open { address: str }
     Copy { text: str }
     SearchLogs
+    Search
     Query { change: ui.FieldChange }
     /// Out of a text box, back to the keys.
     Leave { clear: bool }
@@ -116,8 +174,11 @@ pub struct Use {
     /// Percent of one processor; below 0: not known.
     pub cpu: f32 = -1.0
     pub trace: Vec<f32> = []
+    pub past: Vec<Point> = []
     priv spent: u64 = 0
     priv at: u64 = 0
+    priv came: u64 = 0
+    priv went: u64 = 0
     /// When each of its boxes was set down.
     pub down: Vec<u64> = []
 }
@@ -139,10 +200,26 @@ pub struct Site {
     pub row: str = ""
     /// Figures have come since the link was made.
     priv measured: bool = false
+    /// What is being done to containers, by their ids.
+    pub doing: Vec<(str, berth.act.Phase)> = []
+    pub details: Map<str, berth.podman.Details>
+    /// Which containers were asked for, and when each was started then.
+    looked: Map<str, i64>
+    pub stores: Stores = Stores {}
+    /// How long its Podman took to answer, in nanoseconds; 0: not known.
+    pub ping: u64 = 0
 }
 
-priv fn Site.new(key: str, seen: berth.prefs.Seen) -> Site {
-    Site { key: key.clone(), feed: berth.feed.Feed.new(key), project: seen.project.get(key) ?? "" }
+fn Site.new(key: str, seen: berth.prefs.Seen) -> Site {
+    Site {
+        key: key.clone()
+        feed: berth.feed.Feed.new(key)
+        project: seen.project.get(key) ?? ""
+        details: Map.new<str
+        berth.podman.Details>()
+        looked: Map.new<str
+        i64>()
+    }
 }
 
 pub fn Site.here(s: Site) -> bool { s.key.is_empty() }
@@ -219,6 +296,53 @@ pub struct Item {
 }
 
 pub struct App {
+    pub page: Page = .Projects
+    /// The chosen container is open beside the list.
+    pub drawer: bool = false
+    pub tab: Tab = .Logs
+    pub graph: Graph = .Processor
+    /// Minutes.
+    pub range: i64 = 15
+    /// The stretch of the graph whose logs are shown, in milliseconds since 1970.
+    pub span: Option<(i64, i64)> = .None
+    /// Where one is being drawn from; below 0: none is.
+    drawing: i64 = -1
+    log_span: Option<(i64, i64)> = .None
+    /// The names of the secrets that are shown.
+    pub revealed: Vec<str> = []
+    pub detail_query: ui.TextField = ui.TextField {}
+
+    pub jobs: Vec<Job> = []
+    last_job: u64 = 0
+    /// Questions to Podman that are to be sent, and those on their way.
+    pub calls: Vec<berth.call.Call> = []
+    pub asked: Vec<berth.call.Asked> = []
+    pub ask: Option<Ask> = .None
+    pub notice: Option<Notice> = .None
+
+    /// Images or volumes that were chosen, by id or name.
+    pub picked: Vec<str> = []
+    pub shelf_at: u64 = 0
+    pub shelf_top: f32 = 0.0
+    pub shelf_query: ui.TextField = ui.TextField {}
+    /// What is being done to the disk, in words.
+    pub busy: str = ""
+    dropping: Option<Dropping> = .None
+    copying: Option<Copying> = .None
+
+    /// The deck begins with this stack.
+    pub slide: u64 = 0
+    /// Only these are offered: what can be done with one thing.
+    pub only_items: Vec<Item> = []
+    pub find_hint: str = ""
+    pub settings_query: ui.TextField = ui.TextField {}
+    /// The terminals on this computer, by their places among `berth.away.TERMINALS`.
+    pub terminals: Vec<u64> = []
+    pub now_ms: i64 = 0
+    /// What berth itself uses, and since when a key or a click waits for its picture.
+    pub own: berth.own.Own = berth.own.Own.new()
+    pub pressed: u64 = 0
+    pub world: berth.demo.World = berth.demo.World.new()
     pub prefs: berth.prefs.Prefs
     pub seen: berth.prefs.Seen
     pub pal: berth.theme.Palette
@@ -276,6 +400,9 @@ pub struct App {
     pub keep_seen: bool = false
     pub read_logs: bool = false
     pub open: str = ""
+    pub folder: str = ""
+    pub terminal: Option<(str, Vec<str>)> = .None
+    pub close: bool = false
     pub copy: str = ""
     pub ready: bool = true
     /// The desktop may have become dark or light.
@@ -306,7 +433,7 @@ pub fn App.dress(mut s: App) {
 }
 
 /// A site for this computer and for each in the settings.
-priv fn App.match_sites(mut s: App) {
+fn App.match_sites(mut s: App) {
     let now = s.sites[s.at].key.clone()
     let i: u64 = 1
     while i < s.sites.len() {
@@ -336,8 +463,34 @@ pub const DECK: f32 = 196.0
 pub const SIDE: f32 = 276.0
 pub const LOG_LINE: f32 = 20.0
 
+/// The deck on one line, where there is no room for more.
+pub const QUAY: f32 = 62.0
+pub const HEAD: f32 = 78.0
+pub const FIGURES: f32 = 62.0
+pub const PICKS: f32 = 28.0
+pub const GRAPH: f32 = 160.0
+pub const TABS: f32 = 45.0
+
+pub fn App.low(s: App) -> bool { s.h / s.pal.k < 560.0 }
+pub fn App.folded(s: App) -> bool { s.drawer || s.low() }
 pub fn App.body(s: App) -> f32 {
-    std.num.max(s.h - s.pal.u(BAR) - s.pal.u(DECK) - s.pal.u(20.0), 0.0)
+    std.num.max(
+        s.h - s.pal.u(BAR) - s.pal.u(if s.folded() { QUAY } else { DECK }) - s.pal.u(20.0), 0.0,
+    )
+}
+
+/// How wide the list of containers and the open one are, in points of the usual size. Where there
+/// is no room for both, the open container has all of it.
+pub fn App.widths(s: App) -> (f32, f32) {
+    let rest = s.w / s.pal.k - 40.0 - SIDE - 12.0
+    let open = std.f32.round(rest * 0.56)
+    if !s.drawer {
+        (rest, 0.0)
+    } else if rest >= 760.0 {
+        (rest - 12.0 - open, open)
+    } else {
+        (0.0, rest)
+    }
 }
 
 pub fn App.compact(s: App) -> bool {
@@ -358,12 +511,27 @@ pub fn App.row_high(s: App) -> f32 { s.pal.u(if s.compact() { 33.0 } else { 43.0
 pub fn App.table(s: App) -> f32 {
     let .Some(i) = s.sites[s.at].at() else { return 0.0 }
     let all = s.row_high() * s.sites[s.at].projects[i].boxes.len().to_f32()
+    // Beside an open container its project's volumes are under the list.
+    if s.drawer {
+        return std.num.min(
+            all, std.num.max(s.body() - s.pal.u(106.0) - s.pal.u(150.0), s.pal.u(86.0)),
+        )
+    }
     let least = std.num.min(all, s.pal.u(if s.compact() { 99.0 } else { 86.0 }))
     std.num.max(std.num.min(all, s.body() - s.pal.u(78.0) - s.pal.u(28.0) - s.pal.u(132.0)), least)
 }
 
 /// The part of the logs where the lines are.
 pub fn App.log_high(s: App) -> f32 {
+    if s.drawer && s.low() { return s.pal.u(170.0) }
+    if s.drawer {
+        return std.num.max(
+            s.body() - s.pal.u(
+                HEAD
+            ) - s.pal.u(FIGURES) - s.pal.u(PICKS) - s.pal.u(GRAPH) - s.pal.u(TABS) - s.pal.u(10.0),
+            0.0,
+        )
+    }
     std.num.max(s.body() - s.pal.u(78.0) - s.pal.u(28.0) - s.table() - s.pal.u(54.0) - 1.0, 0.0)
 }
 
@@ -428,16 +596,21 @@ priv fn reveal(of: Vec<f32>, i: u64, top: f32, view: f32) -> f32 {
     if y < top { y } else if y + h > top + view { y + h - view } else { top }
 }
 
-priv fn App.box_rows(s: App) -> Vec<f32> {
+fn App.box_rows(s: App) -> Vec<f32> {
     let .Some(i) = s.sites[s.at].at() else { return [] }
     [s.row_high() for _ in s.sites[s.at].projects[i].boxes]
 }
 
 /// After anything has changed: no list stands past its end.
-priv fn App.settle(mut s: App) {
+fn App.settle(mut s: App) {
     s.side_top = within(s.side_top, sum(s.side_rows()), s.body() - s.pal.u(16.0))
     s.boxes_top = within(s.boxes_top, sum(s.box_rows()), s.table())
     s.found_top = within(s.found_top, s.items.len().to_f32() * s.pal.u(FOUND_ROW), s.found_high())
+    if !(s.page is .Projects) {
+        let n = s.shelf().len()
+        s.shelf_at = std.num.min(s.shelf_at, std.num.max(n, 1) - 1)
+        s.shelf_top = within(s.shelf_top, n.to_f32() * s.pal.u(SHELF_ROW), s.shelf_high())
+    }
     let end = std.num.max(s.shown.len().to_f32() * s.line_high() - s.log_high(), 0.0)
     s.log_top = if s.at_end { end } else { std.num.min(s.log_top, end) }
 }
@@ -462,6 +635,8 @@ pub fn App.hear(mut s: App, i: u64, n: berth.feed.News) -> bool {
     match n {
         .Found => {
             s.sites[i].measured = false
+            // One of ours may be waiting for it: a page that is open, or the settings of a
+            // container.
             true
         }
         .Lost => {
@@ -480,7 +655,13 @@ pub fn App.hear(mut s: App, i: u64, n: berth.feed.News) -> bool {
         }
         .Listing { all, empty } => {
             s.listing(i, all, empty)
-            if i == s.at { s.look_at_logs() }
+            if i == s.at {
+                s.look_at_logs()
+                s.follow_box()
+                s.look_closely()
+                // Another container may use what was free, or have left what it used.
+                s.read_stores(true)
+            }
             s.settle()
             true
         }
@@ -501,7 +682,7 @@ pub fn App.hear(mut s: App, i: u64, n: berth.feed.News) -> bool {
     }
 }
 
-priv fn App.listing(mut s: App, i: u64, all: Vec<berth.podman.Container>, empty: Vec<str>) {
+fn App.listing(mut s: App, i: u64, all: Vec<berth.podman.Container>, empty: Vec<str>) {
     let key = s.sites[i].key.clone()
     let old = s.seen.memory.get(key) ?? Map.new<str, u64>()
     // What is no longer there is forgotten.
@@ -511,8 +692,10 @@ priv fn App.listing(mut s: App, i: u64, all: Vec<berth.podman.Container>, empty:
         if old.get_view(c.name) is .Some(m) { remembered.insert(c.name.clone(), m.to_owned()) }
         let last = old.get(c.name) ?? 0
         let u = Use { id: c.id.clone() }
-        if c.up() && s.sites[i].use_at(c.id) is .Some(j) {
+        if s.sites[i].use_at(c.id) is .Some(j) {
             u = std.mem.replace(mut s.sites[i].uses[j], Use { id: "" })
+            // What ran before stays in the graph; the rest begins anew.
+            if !c.up() { u = Use { id: c.id.clone(), past: std.mem.take(mut u.past) } }
         }
         if !c.up() || u.boxed == 0 && !s.sites[i].measured {
             // It takes its old room until the first figures come, a moment later.
@@ -521,6 +704,20 @@ priv fn App.listing(mut s: App, i: u64, all: Vec<berth.podman.Container>, empty:
         uses.push(move u)
     }
     s.sites[i].uses = move uses
+    let folders = s.seen.folders.get(key) ?? Map.new<str, str>()
+    for c in all {
+        if !c.project.is_empty() && !c.folder.is_empty() {
+            folders.insert(c.project.clone(), c.folder.clone())
+        }
+    }
+    s.seen.folders.insert(key.clone(), move folders)
+    // What was read of containers that are gone goes with them.
+    let gone = [id.clone() for id in s.sites[i].details.keys()]
+    for c in all { gone.retain { g => g != c.id } }
+    for g in gone {
+        let _ = s.sites[i].details.remove(g)
+        let _ = s.sites[i].looked.remove(g)
+    }
     s.sites[i].empty = empty.clone()
     let projects = berth.projects.group(all, s.sites[i].feed.home)
     for j in 0..projects.len() { by_size(mut projects[j], remembered) }
@@ -548,7 +745,7 @@ priv fn App.listing(mut s: App, i: u64, all: Vec<berth.podman.Container>, empty:
     s.keep_seen = true
 }
 
-priv fn App.first_row(mut s: App, i: u64) {
+fn App.first_row(mut s: App, i: u64) {
     s.sites[i].row = ""
     if s.sites[i].at() is .Some(p) && s.sites[i].projects[p].boxes.len() > 0 {
         s.sites[i].row = s.sites[i].projects[p].boxes[0].id.clone()
@@ -558,7 +755,9 @@ priv fn App.first_row(mut s: App, i: u64) {
 const FALL: u64 = 150_000_000
 const TRAIL: u64 = 45_000_000
 
-priv fn App.figures(mut s: App, i: u64, all: Vec<berth.podman.Sample>) {
+priv fn since(now: u64, was: u64) -> u64 { if now > was { now - was } else { 0 } }
+
+fn App.figures(mut s: App, i: u64, all: Vec<berth.podman.Sample>) {
     let first = !s.sites[i].measured
     s.sites[i].measured = true
     let key = s.sites[i].key.clone()
@@ -574,8 +773,22 @@ priv fn App.figures(mut s: App, i: u64, all: Vec<berth.podman.Sample>) {
             u.cpu = ((f.cpu - u.spent).to_f64() / (f.at - u.at).to_f64() * 100.0).to_f32()
             if u.trace.len() >= TRACE { let _ = u.trace.remove(0) ?? 0.0 }
             u.trace.push(u.cpu)
+            let took = (f.at - u.at).to_f64() / 1000000000.0
+            let at = (f.at / 1_000_000).to_i64()
+            if u.past.len() > 0 && u.past[0].at < at - PAST - 60_000 {
+                u.past.retain { p => p.at >= at - PAST }
+            }
+            u.past.push(Point {
+                at
+                cpu: u.cpu
+                memory: f.memory
+                came: (since(f.came, u.came).to_f64() / took).to_f32()
+                went: (since(f.went, u.went).to_f64() / took).to_f32()
+            })
         }
         u.spent = f.cpu
+        u.came = f.came
+        u.went = f.went
         u.at = f.at
         // What was running before berth looked just stands there; what starts now comes down.
         let n = berth.deck.boxes(u.boxed, 32)
@@ -624,9 +837,16 @@ pub fn App.look_at_logs(mut s: App) {
         if of[i].0 != s.log_of[i].0 { same = false }
         if of[i].1 != s.log_of[i].1 { anew = true }
     }
-    if same && !anew { return }
-    if !same {
-        // Another project's lines are not left standing under this one's name.
+    if same && !anew && s.span == s.log_span { return }
+    if same && !anew && s.still {
+        // The demo has written all it has.
+        s.log_span = s.span
+        return
+    }
+    s.log_span = s.span
+    if !same || s.span is .Some(_) {
+        // Another project's lines are not left standing under this one's name; and nothing may
+        // have been written in a stretch of time.
         s.lines = []
         s.shown = []
     }
@@ -663,6 +883,7 @@ pub fn App.sift(mut s: App) {
     let out: Vec<u64> = []
     for i in 0..s.lines.len() {
         if s.only >= 0 && s.lines[i].who.to_i64() != s.only { continue }
+        if s.span is .Some(x) && (s.lines[i].at < x.0 || s.lines[i].at > x.1) { continue }
         if !q.is_empty() && !berth.words.small(s.lines[i].text).contains(q) { continue }
         out.push(i)
     }
@@ -670,10 +891,47 @@ pub fn App.sift(mut s: App) {
     s.settle()
 }
 
-priv fn App.show_only(mut s: App, who: i64) {
+fn App.show_only(mut s: App, who: i64) {
     s.only = who
     s.at_end = true
     s.sift()
+}
+
+/// Slides the deck so that a project's stack is on it.
+fn App.show_stack(mut s: App, project: u64) {
+    if s.folded() { return }
+    let plan = s.deck()
+    let nth: u64 = 0
+    for i in 0..plan.stacks.len() { if plan.stacks[i].of == project { nth = i } }
+    s.slide = plan.reveal(s.slide, nth, s.deck_wide())
+}
+
+/// After the deck has become wider, narrower or whole again.
+fn App.show_chosen(mut s: App) { if s.sites[s.at].at() is .Some(i) { s.show_stack(i) } }
+
+/// The part of the deck where stacks stand, in points of the usual size: the figures are at its
+/// right.
+pub fn App.deck_wide(s: App) -> f32 { s.w / s.pal.k - 230.0 }
+
+pub fn App.deck(s: App) -> berth.deck.Plan {
+    berth.deck.plan(s.piles(), s.deck_wide(), s.prefs.unit)
+}
+
+pub fn App.piles(s: App) -> Vec<berth.deck.Pile> {
+    let site = s.at
+    let out: Vec<berth.deck.Pile> = []
+    for q in s.sites[site].projects {
+        let over = berth.words.letters(q.name).to_f32() * 8.2 + 60.0
+        out.push(berth.deck.Pile {
+            live: q.live()
+            bytes: [
+                if s.sites[site].use_at(c.id) is .Some(i) { s.sites[site].uses[i].boxed } else { 0 }
+                for c in q.boxes
+            ]
+            words: std.num.max(over, if q.live() { 100.0 } else { 60.0 })
+        })
+    }
+    out
 }
 
 // ---- choosing -----------------------------------------------------------------------------------
@@ -690,7 +948,13 @@ pub fn App.go_to(mut s: App, i: u64) {
     s.boxes_top = 0.0
     s.keep_seen = true
     s.ready = true
+    s.slide = 0
+    s.picked = []
+    s.shelf_at = 0
     s.look_at_logs()
+    s.follow_box()
+    s.look_closely()
+    s.read_stores(false)
 }
 
 pub fn App.choose_project(mut s: App, name: str) {
@@ -702,8 +966,11 @@ pub fn App.choose_project(mut s: App, name: str) {
         s.boxes_top = 0.0
         s.seen.project.insert(s.sites[s.at].key.clone(), name.clone())
         s.keep_seen = true
+        s.follow_box()
         s.look_at_logs()
+        s.look_closely()
     }
+    if s.sites[s.at].at() is .Some(i) { s.show_stack(i) }
     if s.sites[s.at].at() is .Some(i) {
         s.side_top = reveal(s.side_rows(), i, s.side_top, s.body() - s.pal.u(16.0))
     }
@@ -715,6 +982,9 @@ pub fn App.choose_box(mut s: App, id: str) {
     if name.is_empty() { return }
     s.choose_project(name)
     s.sites[s.at].row = id.clone()
+    s.page = .Projects
+    s.follow_box()
+    s.look_at_logs()
     s.pane = .Boxes
     if s.sites[s.at].row_at() is .Some(i) {
         s.boxes_top = reveal(s.box_rows(), i, s.boxes_top, s.table())
@@ -722,7 +992,15 @@ pub fn App.choose_box(mut s: App, id: str) {
 }
 
 /// To another row of the list the keys are in; it is kept within it.
-priv fn App.step(mut s: App, by: i64) {
+fn App.step(mut s: App, by: i64) {
+    if !(s.page is .Projects) {
+        let n = s.shelf().len()
+        if n > 0 { s.shelf_at = near(s.shelf_at, by, n) }
+        s.shelf_top = reveal(
+            [s.pal.u(SHELF_ROW) for _ in 0..n], s.shelf_at, s.shelf_top, s.shelf_high(),
+        )
+        return
+    }
     let site = s.at
     let at = s.sites[site].at()
     match s.pane {
@@ -742,167 +1020,18 @@ priv fn near(now: u64, by: i64, n: u64) -> u64 {
     std.num.clamp(now.to_i64() + by, 0, n.to_i64() - 1).to_u64()
 }
 
-// ---- the finder ---------------------------------------------------------------------------------
-
-priv fn letter(b: u8) -> bool {
-    b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b >= 0x80
-}
-
-/// A word of `text` begins with `w`.
-priv fn begins(text: str, w: str) -> bool {
-    if text.len() < w.len() { return false }
-    for i in 0..text.len() - w.len() + 1 {
-        if i > 0 && letter(text.byte(i - 1)) { continue }
-        let same = true
-        for j in 0..w.len() {
-            if text.byte(i + j) != w.byte(j) {
-                same = false
-                break
-            }
-        }
-        if same { return true }
-    }
-    false
-}
-
-/// How well a name answers what was typed; less is better. Every word typed has to begin a word
-/// of it, or at least be in it.
-pub fn rank(name: str, more: str, typed: str) -> Option<u64> {
-    let (name, more) = (berth.words.small(name), berth.words.small(more))
-    let total: u64 = 0
-    let first = true
-    for w in berth.words.small(typed).split(" ") {
-        if w.is_empty() { continue }
-        total += if name == w {
-            0
-        } else if first && name.starts_with(w) {
-            1
-        } else if begins(name, w) {
-            2
-        } else if name.contains(w) {
-            5
-        } else if begins(more, w) {
-            7
-        } else {
-            return .None
-        }
-        first = false
-    }
-    .Some(total)
-}
-
-priv fn App.commands(s: App) -> Vec<Item> {
-    let out: Vec<Item> = []
-    let a = s.chosen_link()
-    if !a.is_empty() {
-        out.push(Item {
-            name: "Open $a", icon: "external-link", key: "O", go: .Open { address: a.clone() }
-        })
-    }
-    for i in 0..s.sites.len() {
-        if i != s.at {
-            out.push(Item {
-                name: "Go to ${s.sites[i].name()}"
-                icon: if s.sites[i].here() { "laptop" } else { "tower" }
-                key: "M"
-                go: .Site { i }
-            })
-        }
-    }
-    out.push(Item { name: "Search the logs", icon: "search", key: "/", go: .SearchLogs })
-    if !(s.prefs.mode is .Dark) {
-        out.push(Item { name: "Dark theme", icon: "moon", go: .Set { to: .Mode { v: .Dark } } })
-    }
-    if !(s.prefs.mode is .Light) {
-        out.push(Item { name: "Light theme", icon: "sun", go: .Set { to: .Mode { v: .Light } } })
-    }
-    if !(s.prefs.mode is .System) {
-        out.push(Item {
-            name: "Theme of the system", icon: "sun-moon", go: .Set { to: .Mode { v: .System } }
-        })
-    }
-    for x in SECTIONS {
-        out.push(Item {
-            name: "Settings: ${x.name()}"
-            icon: x.icon()
-            key: if x is .Appearance { "Ctrl ," } else { "" }
-            go: .Section { s: x }
-        })
-    }
-    out.push(Item { name: "Quit berth", icon: "x", key: "Ctrl Q", go: .Quit })
-    out
-}
-
-/// The address of the chosen container, or nothing.
-priv fn App.chosen_link(s: App) -> str {
-    let .Some(i) = s.sites[s.at].at() else { return "" }
-    let .Some(j) = s.sites[s.at].row_at() else { return "" }
-    s.sites[s.at].link_of(s.sites[s.at].projects[i].boxes[j])
-}
-
-/// What is listed for what was typed.
-pub fn App.answers(s: App, typed: str) -> Vec<Item> {
-    let typed = typed.trim().clone()
-    let all: Vec<Item> = []
-    let ranks: Vec<u64> = []
-    for i in 0..s.sites.len() {
-        // What is on the computer looked at comes before the same on another.
-        let far: u64 = if i == s.at { 0 } else { 1 }
-        let where = s.sites[i].name()
-        for p in s.sites[i].projects {
-            let colour = s.colour(p.name)
-            if typed.is_empty() && far > 0 { continue }
-            if (
-                if typed.is_empty() { Option<u64>.Some(0) } else { rank(p.name, where, typed) }
-            ) is .Some(r) {
-                all.push(Item {
-                    name: p.name.clone()
-                    more: where.clone()
-                    state: if p.live() { .Running } else { .Stopped }
-                    colour
-                    go: .GoProject { site: i, name: p.name.clone() }
-                })
-                ranks.push(r * 4 + far)
-            }
-            if typed.is_empty() { continue }
-            for j in 0..p.boxes.len() {
-                let more = "${p.name} on $where"
-                if rank(p.shorts[j], more, typed) is .Some(r) {
-                    all.push(Item {
-                        name: p.shorts[j].clone()
-                        more: move more
-                        state: p.boxes[j].state
-                        colour
-                        go: .GoBox { site: i, id: p.boxes[j].id.clone() }
-                    })
-                    ranks.push(r * 4 + 2 + far)
-                }
-            }
-        }
-    }
-    for c in s.commands() {
-        if (
-            if typed.is_empty() { Option<u64>.Some(0) } else { rank(c.name, "", typed) }
-        ) is .Some(r) {
-            all.push(c.clone())
-            ranks.push(r * 4 + 1)
-        }
-    }
-    // The best first; of equals the earlier.
-    let most: u64 = if typed.is_empty() { 24 } else { 40 }
-    let out: Vec<Item> = []
-    let r: u64 = 0
-    while out.len() < most && r < 200 {
-        for i in 0..all.len() { if ranks[i] == r && out.len() < most { out.push(all[i].clone()) } }
-        r += 1
-    }
-    out
-}
-
 // ---- keys and presses ---------------------------------------------------------------------------
 
 /// Where the text boxes are, for the keyboard to go to: a part is named by all that it lies in.
 pub const LOG_BOX: [str; 7] = ["berth", "page", "body", "project", "logs-head", "search", "log-box"]
+pub const OPEN_LOG_BOX: [str; 7] = ["berth", "page", "body", "open", "tabs", "search", "log-box"]
+pub const DETAIL_BOX: [str; 7] = ["berth", "page", "body", "open", "tabs", "search", "detail-box"]
+pub const SHELF_BOX: [str; 7] = [
+    "berth", "page", "shelf-place", "shelf", "head", "search", "shelf-box"
+]
+pub const SETTINGS_BOX: [str; 7] = [
+    "berth", "sheet", "place", "card", "sections", "search", "settings-box"
+]
 pub const FIND_BOX: [str; 6] = ["berth", "finder", "place", "card", "head", "find-box"]
 
 priv fn place(path: [str]) -> ui.Id {
@@ -916,6 +1045,7 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if !(msg is .Ready | .Demo | .Size { .. }) { s.g_at = 0 }
     match move msg {
         .Quit => cmds.quit()
+        .CloseWindow => s.close = true
         .Ready => s.ready = true
         .Demo => berth.demo.goes_on(mut s)
         .Size { w, h, focused } => {
@@ -924,6 +1054,7 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if focused && !s.focused { s.dusk = true }
             s.focused = focused
             s.seen.window = "[$w,$h,false]"
+            if s.slide > 0 { s.show_chosen() }
         }
         .Down => if s.finder { s.find_step(1) } else { s.step(1) }
         .Up => if s.finder { s.find_step(-1) } else { s.step(-1) }
@@ -936,34 +1067,24 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Left => s.pane = .Projects
         .Right => s.pane = .Boxes
-        .Enter => if s.pane is .Projects {
+        .Enter => if !(s.page is .Projects) {
+            s.pick(s.shelf_at)
+        } else if s.pane is .Projects {
             s.pane = .Boxes
-        } else if s.sites[s.at].row_at() is .Some(r) {
-            s.show_only(if s.only == r.to_i64() { -1 } else { r.to_i64() })
-        }
-        .Back => if s.finder {
-            s.close_finder(mut cmds)
-        } else if s.settings {
-            s.settings = false
-        } else if s.only >= 0 {
-            s.show_only(-1)
         } else {
-            s.pane = .Projects
+            s.open_box()
         }
+        .Back => s.back(mut cmds)
         .Aside { by } => s.aside = std.num.clamp(s.aside.to_i64() + by, 0, 1900).to_u64()
         .Wheel { list, dy } => match list {
             .Side => s.side_top += dy
             .Boxes => s.boxes_top += dy
             .Found => s.found_top += dy
-            .Logs => {
-                let end = std.num.max(s.shown.len().to_f32() * s.line_high() - s.log_high(), 0.0)
-                s.log_top = std.num.clamp(s.log_top + dy, 0.0, end)
-                s.at_end = s.log_top >= end - 1.0
-            }
+            .Shelf => s.shelf_top += dy
+            .Logs => s.move_logs(dy)
         }
         .Site { i } => {
-            s.close_finder(mut cmds)
-            s.settings = false
+            s.leave_all(mut cmds)
             s.go_to(i)
         }
         .NextSite => s.go_to((s.at + 1) % s.sites.len())
@@ -978,49 +1099,164 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.choose_project(s.sites[s.at].projects[of].name.clone())
             }
         }
+        .Slide { to } => s.slide = to
         .Box { id, twice } => {
             s.choose_box(id)
-            if twice && s.sites[s.at].row_at() is .Some(r) {
-                s.show_only(if s.only == r.to_i64() { -1 } else { r.to_i64() })
-            }
+            if twice { s.open_box() }
         }
         .Only { who } => s.show_only(who)
+        .ToPage { page } => {
+            s.leave_all(mut cmds)
+            s.turn_to(page)
+        }
+        .Do { site, what, of } => {
+            s.leave_all(mut cmds)
+            // It is seen where it happens.
+            s.go_to(site)
+            match of {
+                .Project { name } => {
+                    s.turn_to(.Projects)
+                    s.choose_project(name.clone())
+                }
+                .Box { id } => s.choose_box(id.clone())
+                .These { .. } => {}
+            }
+            s.want(site, what, of)
+        }
+        .Want { what, of } => s.want(s.at, what, of)
+        .StartStop => s.start_stop()
+        .Chosen { what } => s.do_to_chosen(what)
+        .PauseKey => if s.pane is .Boxes && s.chosen() is .Some(c) {
+            if c.state is .Paused {
+                s.do_to_chosen(.Resume)
+            } else if c.state is .Running {
+                s.do_to_chosen(.Pause)
+            }
+        }
+        .Delete => if s.page is .Projects { s.do_to_chosen(.Delete) } else { s.ask_picked() }
+        .Menu { project } => s.open_menu(project, mut cmds)
+        .Yes => s.agreed(mut cmds)
+        .No => s.ask = .None
+        .TakeOffer => {
+            let n = std.mem.replace(mut s.notice, .None)
+            if move n is .Some(note) {
+                if note.offer.is_empty() {
+                    s.notice = .Some(move note)
+                } else {
+                    cmds.send(note.go.clone())
+                }
+            }
+        }
+        .CloseNotice => s.notice = .None
+        .Shell => s.shell()
+        .ShellIn { site, id } => {
+            s.leave_all(mut cmds)
+            s.shell_in(site, id)
+        }
+        .Folder => if s.page is .Projects && s.sites[s.at].here() {
+            let f = s.folder_of(s.at, s.sites[s.at].project)
+            if !f.is_empty() { s.show_folder(f) }
+        }
+        .OpenFolder { path } => {
+            s.leave_all(mut cmds)
+            s.show_folder(path)
+        }
+        .Compose { site, name } => {
+            s.leave_all(mut cmds)
+            s.compose_up(site, name)
+        }
+        .Details { site, id } => {
+            s.leave_all(mut cmds)
+            s.go_to(site)
+            s.choose_box(id)
+            s.tab = .Settings
+            s.open_box()
+        }
+        .CloseBox => s.close_box()
+        .NextTab => if s.drawer { s.tab = if s.tab is .Logs { .Settings } else { .Logs } }
+        .ToTab { t } => s.tab = t
+        .ToGraph { g } => s.graph = g
+        .Range { m } => s.range = m
+        .Draw { at, part } => s.draw_span(at, part)
+        .Span { by } => s.move_span(by)
+        .EndSpan => s.set_span(.None)
+        .RevealAll => s.reveal_all()
+        .Reveal { name } => s.revealed.push(move name)
+        .Pick => if !(s.page is .Projects) { s.pick(s.shelf_at) }
+        .PickAt { i } => {
+            s.shelf_at = i
+            s.pick(i)
+        }
+        .PickNameless => s.pick_nameless()
+        .CopyPicked => s.copy_picked()
+        .DeletePicked => s.ask_picked()
+        .PageBy { by } => if s.finder { } else if s.page is .Store { .. } {
+            s.shelf_top += by * 0.85 * s.shelf_high()
+        } else {
+            s.move_logs(by * 0.85 * s.log_high())
+        }
+        .TextBy { by } => {
+            s.close_finder(mut cmds)
+            s.resize(by)
+        }
         .OpenOne => s.open = s.chosen_link()
         .Open { address } => {
-            s.close_finder(mut cmds)
+            s.leave_all(mut cmds)
             s.open = move address
         }
-        .Copy { text } => s.copy = move text
+        .Copy { text } => {
+            s.copy = move text
+            s.say("Copied", "", false)
+        }
+        // What is on screen: in the settings those, on a page of the disk its names, else the logs.
+        .Search => cmds.focus(s.search_place())
         .SearchLogs => {
-            s.finder = false
-            s.settings = false
-            cmds.focus(place(LOG_BOX))
+            s.leave_all(mut cmds)
+            s.turn_to(.Projects)
+            s.tab = .Logs
+            cmds.focus(s.search_place())
+        }
+        .SearchSettings => {
+            s.close_finder(mut cmds)
+            let at = s.section
+            s.show_settings(at, mut cmds)
         }
         .Query { change } => {
             let _ = s.query.apply_change(change)
             s.at_end = true
             s.sift()
         }
+        .Shelfing { change } => {
+            let _ = s.shelf_query.apply_change(change)
+            s.shelf_at = 0
+            s.shelf_top = 0.0
+        }
+        .Detailing { change } => { let _ = s.detail_query.apply_change(change) }
+        .SettingsQuery { change } => { let _ = s.settings_query.apply_change(change) }
         .Leave { clear } => {
-            if clear && !s.query.value.is_empty() {
-                s.query.set("")
-                s.sift()
+            if clear && s.settings {
+                s.back(mut cmds)
+                return
             }
-            cmds.focus(ui.Id.none())
+            if clear {
+                if !(s.page is .Projects) {
+                    s.shelf_query.set("")
+                } else if s.drawer && s.tab is .Settings {
+                    s.detail_query.set("")
+                } else if !s.query.value.is_empty() {
+                    s.query.set("")
+                    s.sift()
+                }
+            }
+            s.rest(mut cmds)
         }
         .Find => if s.finder { s.close_finder(mut cmds) } else {
-            s.finder = true
-            s.find.set("")
-            s.items = s.answers("")
-            s.item = 0
-            s.found_top = 0.0
-            cmds.focus(place(FIND_BOX))
+            s.only_items = []
+            s.open_finder("A project, a container or a command", mut cmds)
         }
         .Finding { change } => {
             let _ = s.find.apply_change(change)
-            s.items = s.answers(s.find.value)
-            s.item = 0
-            s.found_top = 0.0
+            s.found()
         }
         .FindAt { i } => s.item = i
         .FindGo => if s.finder && s.item < s.items.len() {
@@ -1029,26 +1265,24 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.send(move go)
         }
         .GoProject { site, name } => {
-            s.close_finder(mut cmds)
-            s.settings = false
+            s.leave_all(mut cmds)
+            s.turn_to(.Projects)
             s.go_to(site)
             s.choose_project(name)
         }
         .GoBox { site, id } => {
-            s.close_finder(mut cmds)
-            s.settings = false
+            s.leave_all(mut cmds)
             s.go_to(site)
             s.choose_box(id)
         }
-        .Settings => {
+        .Settings => if s.settings { s.leave_all(mut cmds) } else {
             s.close_finder(mut cmds)
-            s.settings = !s.settings
-            cmds.focus(ui.Id.none())
+            let at = s.section
+            s.show_settings(at, mut cmds)
         }
         .Section { s: at } => {
             s.close_finder(mut cmds)
-            s.settings = true
-            s.section = at
+            s.show_settings(at, mut cmds)
         }
         .Set { to } => {
             s.close_finder(mut cmds)
@@ -1069,27 +1303,117 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     s.settle()
 }
 
+fn App.move_logs(mut s: App, dy: f32) {
+    let end = std.num.max(s.shown.len().to_f32() * s.line_high() - s.log_high(), 0.0)
+    s.log_top = std.num.clamp(s.log_top + dy, 0.0, end)
+    s.at_end = s.log_top >= end - 1.0
+}
+
+/// Esc: closes one thing, the uppermost.
+fn App.back(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.ask is .Some(_) {
+        s.ask = .None
+    } else if s.finder {
+        s.close_finder(mut cmds)
+    } else if s.settings {
+        // First what is written, then the settings.
+        if s.settings_query.value.is_empty() {
+            s.leave_all(mut cmds)
+        } else {
+            s.settings_query.set("")
+        }
+    } else if !(s.page is .Projects) {
+        if s.picked.is_empty() { s.page = .Projects } else { s.picked = [] }
+    } else if s.span is .Some(_) {
+        s.set_span(.None)
+    } else if s.drawer {
+        s.close_box()
+    } else if s.only >= 0 {
+        s.show_only(-1)
+    } else {
+        s.pane = .Projects
+    }
+}
+
+/// The keys go where they belong when no other box has them: in the settings to their search.
+fn App.rest(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    cmds.focus(if s.settings { place(SETTINGS_BOX) } else { ui.Id.none() })
+}
+
+/// The box that searches what is on screen.
+fn App.search_place(s: App) -> ui.Id {
+    if s.settings {
+        place(SETTINGS_BOX)
+    } else if !(s.page is .Projects) {
+        place(SHELF_BOX)
+    } else if !s.drawer {
+        place(LOG_BOX)
+    } else if s.tab is .Settings {
+        place(DETAIL_BOX)
+    } else {
+        place(OPEN_LOG_BOX)
+    }
+}
+
+fn App.show_settings(mut s: App, at: Section, mut cmds: ui.Cmds<Msg>) {
+    s.settings = true
+    s.section = at
+    s.settings_query.set("")
+    s.rest(mut cmds)
+}
+
+/// Closes the finder and the settings: what comes now is on the page.
+fn App.leave_all(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if !s.finder && !s.settings { return }
+    s.finder = false
+    s.settings = false
+    s.rest(mut cmds)
+}
+
+/// The page that tells what berth uses is on screen.
+pub fn App.watched(s: App) -> bool {
+    s.settings && s.section is .Usage && s.settings_query.value.is_empty()
+}
+
+/// The sizes of text, in percent.
+pub const TEXTS: [u64; 6] = [80, 90, 100, 110, 125, 150]
+
+fn App.resize(mut s: App, by: i64) {
+    let now = s.prefs.text
+    let to: u64 = 100
+    if by > 0 {
+        to = now
+        for i in 0..TEXTS.len() { if to == now && TEXTS[i] > now { to = TEXTS[i] } }
+    } else if by < 0 {
+        to = now
+        for i in 0..TEXTS.len() { if TEXTS[i] < now { to = TEXTS[i] } }
+    }
+    s.prefs.text = to
+    s.changed()
+    s.show_chosen()
+}
+
 /// The name typed for a new computer. Many will write `ssh` before it.
 pub fn App.to_add(s: App) -> str {
     let t = s.add.value.trim()
     if t.starts_with("ssh ") { t[4..].trim().clone() } else { t.clone() }
 }
 
-priv fn App.close_finder(mut s: App, mut cmds: ui.Cmds<Msg>) {
+fn App.close_finder(mut s: App, mut cmds: ui.Cmds<Msg>) {
     if s.finder {
         s.finder = false
-        cmds.focus(ui.Id.none())
+        s.rest(mut cmds)
     }
 }
 
-priv fn App.find_step(mut s: App, by: i64) {
+fn App.find_step(mut s: App, by: i64) {
     let n = s.items.len().to_i64()
     if n == 0 { return }
     s.item = ((s.item.to_i64() + by + n) % n).to_u64()
     s.found_top = reveal([s.pal.u(FOUND_ROW) for _ in s.items], s.item, s.found_top, s.found_high())
 }
 
-priv fn App.set(mut s: App, to: Set) {
+fn App.set(mut s: App, to: Set) {
     match to {
         .Mode { v } => s.prefs.mode = v
         .Theme { i } => if berth.theme.PRESETS[i].dark {
@@ -1108,13 +1432,19 @@ priv fn App.set(mut s: App, to: Set) {
         .Unit { n } => s.prefs.unit = n
         .Empty => s.prefs.empty = !s.prefs.empty
         .Connect { i } => s.prefs.computers[i].connect = !s.prefs.computers[i].connect
+        .Tray { v } => s.prefs.tray = v
+        .Terminal { i } => s.prefs.terminal = if i < 0 {
+            ""
+        } else {
+            berth.away.TERMINALS[i.to_u64()].0
+        }
         .Forget { i } => { let _ = s.prefs.computers.remove(i) ?? return }
     }
     s.changed()
 }
 
 /// Keeps the settings, and does what follows from them.
-priv fn App.changed(mut s: App) {
+fn App.changed(mut s: App) {
     s.keep_prefs = true
     s.ready = true
     s.match_sites()

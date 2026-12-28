@@ -1,0 +1,99 @@
+/// What opens outside berth: a terminal with a shell in a container, a project's folder.
+namespace berth.away
+
+/// Terminals, their names, and what they want to hear before the command they are to run.
+pub const TERMINALS: [(str, str, str); 11] = [
+    ("xdg-terminal-exec", "The system's own", ""),
+    ("konsole", "Konsole", "-e"),
+    ("ptyxis", "Ptyxis", "--"),
+    ("gnome-terminal", "GNOME Terminal", "--"),
+    ("ghostty", "Ghostty", "-e"),
+    ("kitty", "Kitty", ""),
+    ("alacritty", "Alacritty", "-e"),
+    ("foot", "Foot", ""),
+    ("wezterm", "WezTerm", "start --"),
+    ("xfce4-terminal", "Xfce Terminal", "-x"),
+    ("xterm", "xterm", "-e"),
+]
+
+/// The places in `TERMINALS` of those on this computer.
+pub fn terminals() -> Vec<u64> needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var("PATH") ?? ""
+    let out: Vec<u64> = []
+    for i in 0..TERMINALS.len() {
+        for dir in path.split(":") { if !dir.is_empty()
+            && (std.sys.Fs.exists("$dir/${TERMINALS[i].0}") ?? false) {
+            out.push(i)
+            break
+        } }
+    }
+    out
+}
+
+/// A word for a shell on the other side of SSH, whatever is in it.
+pub fn quote(word: str) -> str { "'${word.replace("'", "'\\''")}'" }
+
+/// `sh`, or `bash` where there is one.
+const SHELL: str = "command -v bash >/dev/null 2>&1 && exec bash || exec sh"
+
+pub fn shell_in(computer: str, id: str) -> Vec<str> {
+    on(computer, "", ["podman", "exec", "-it", id.clone(), "sh", "-c", SHELL])
+}
+
+/// `podman compose up -d` in the project's folder; the window waits to be read.
+pub fn compose_up(computer: str, folder: str) -> Vec<str> {
+    on(computer, folder, [
+        "sh", "-c", "podman compose up -d; echo; echo 'Press Enter to close.'; read _"
+    ])
+}
+
+/// The command as it runs on a computer; empty: this one.
+priv fn on(computer: str, folder: str, command: Vec<str>) -> Vec<str> {
+    if computer.is_empty() { return command.clone() }
+    let line = if folder.is_empty() { "" } else { "cd ${quote(folder)} && " }
+    for i in 0..command.len() {
+        if i > 0 { line.push(" ") }
+        line.push(quote(command[i]))
+    }
+    ["ssh", "-t", "--", computer.clone(), move line]
+}
+
+/// Lets a program go its own way: it lives on when berth goes. Whether it began.
+pub fn go(folder: str, words: Vec<str>) -> bool needs { std.sys.Process } {
+    let c = std.sys.command("setsid")
+    std.sys.arg(mut c, "-f")
+    if !folder.is_empty() { for w in ["env", "-C", folder.clone()] { std.sys.arg(mut c, w) } }
+    for w in words { std.sys.arg(mut c, w) }
+    let got = try std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true
+    })
+    match move got {
+        .Err(_) => false
+        .Ok(k) => {
+            let _ = try std.sys.IoChild.wait(move k)
+            true
+        }
+    }
+}
+
+/// Runs a command in a terminal: the user's choice, else the first that is there. What went wrong.
+pub fn in_terminal(
+    chosen: str, folder: str, command: Vec<str>,
+) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if !folder.is_empty() && !(std.sys.Fs.exists(folder) ?? false) {
+        return "$folder is not there any more"
+    }
+    let all = terminals()
+    if all.is_empty() { return "no terminal was found on this computer" }
+    let one = all[0]
+    for i in all { if TERMINALS[i].0 == chosen { one = i } }
+    let words: Vec<str> = [TERMINALS[one].0]
+    for w in TERMINALS[one].2.split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+    for w in command { words.push(w.clone()) }
+    if go(folder, words) { "" } else { "${TERMINALS[one].0} could not be started" }
+}
+
+pub fn open_folder(folder: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    if !(std.sys.Fs.exists(folder) ?? false) { return "$folder is not there any more" }
+    if go("", ["xdg-open", folder.clone()]) { "" } else { "xdg-open could not be started" }
+}

@@ -5,6 +5,8 @@ namespace berth.prefs
 
 @derive(Copy, Eq, Show) pub enum Mode { System, Dark, Light }
 @derive(Copy, Eq, Show) pub enum Rows { Auto, Roomy, Compact }
+/// When berth goes on in the tray, without its window.
+@derive(Copy, Eq, Show) pub enum Tray { Never, Closed, Both }
 
 @derive(Eq)
 pub struct Computer {
@@ -29,6 +31,9 @@ pub struct Prefs {
     /// One box, in MB; 0: as large as it takes for all to fit.
     pub unit: u64 = 0
     pub empty: bool = true
+    pub tray: Tray = .Both
+    /// The program that shells open in; empty: the first that berth finds.
+    pub terminal: str = ""
     pub computers: Vec<Computer> = []
 }
 
@@ -73,6 +78,9 @@ pub fn read(text: str) -> (Prefs, str) {
     p.lines = number(v, "lines", 200, 10, 5000)
     p.unit = number(v, "unit", 0, 0, 65536)
     p.empty = v.get_bool("empty") ?? true
+    let tray = v.get_str("tray") ?? "both"
+    p.tray = if tray == "never" { .Never } else if tray == "closed" { .Closed } else { .Both }
+    p.terminal = v.get_str("terminal") ?? ""
     if v.get("computers") is .Some(.Array { items }) {
         for c in items {
             let ssh = c.get_str("ssh") ?? ""
@@ -89,7 +97,8 @@ pub fn write(p: Prefs) -> str {
     let mode = match p.mode { .System => "system", .Dark => "dark", .Light => "light" }
     let rows = match p.rows { .Auto => "auto", .Roomy => "roomy", .Compact => "compact" }
     let motion = if p.motion { "full" } else { "off" }
-    let out = "mode = \"$mode\"\ndark = ${toml.format_toml_string(p.dark)}\nlight = ${toml.format_toml_string(p.light)}\ntext = ${p.text}\nrows = \"$rows\"\nmotion = \"$motion\"\nevery = ${p.every}\nlines = ${p.lines}\nunit = ${p.unit}\nempty = ${p.empty}\n"
+    let tray = match p.tray { .Never => "never", .Closed => "closed", .Both => "both" }
+    let out = "mode = \"$mode\"\ndark = ${toml.format_toml_string(p.dark)}\nlight = ${toml.format_toml_string(p.light)}\ntext = ${p.text}\nrows = \"$rows\"\nmotion = \"$motion\"\ntray = \"$tray\"\nevery = ${p.every}\nlines = ${p.lines}\nunit = ${p.unit}\nempty = ${p.empty}\nterminal = ${toml.format_toml_string(p.terminal)}\n"
     for c in p.computers {
         out.push(
             "\n[[computers]]\nssh = ${toml.format_toml_string(c.ssh)}\nconnect = ${c.connect}\n"
@@ -109,6 +118,9 @@ pub struct Seen {
     /// Computer, then the project last looked at.
     @std.Json(default: true)
     pub project: Map<str, str>
+    /// Computer, then project: the folder it was made from.
+    @std.Json(default: true)
+    pub folders: Map<str, Map<str, str>>
     pub computer: str = ""
     /// Width and height of the window, and whether it filled the screen.
     @std.Json(raw)
@@ -124,6 +136,9 @@ pub fn Seen.new() -> Seen {
         u64>>()
         project: Map.new<str
         str>()
+        folders: Map.new<str
+        Map<str
+        str>>()
     }
 }
 

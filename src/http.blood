@@ -1,5 +1,4 @@
-/// Just enough HTTP/1.1 to read from Podman's socket. There is only GET: berth cannot change
-/// anything on a computer, because it has no way to ask for it.
+/// Just enough HTTP/1.1 to talk with Podman through its socket.
 ///
 /// Nothing here waits. The window wakes when a socket has something to say, and `Wire.pump` takes
 /// it.
@@ -30,12 +29,17 @@ pub fn Wire.new(raw: i32) -> Wire { Wire { raw } }
 
 /// Asks for `path`. `raw` is -1 when nobody answers at the socket.
 pub fn ask(socket: str, path: str) -> Wire needs { std.sys.Unix, std.sys.Net } {
+    send(socket, "GET", path)
+}
+
+/// The same with another word than GET: POST does something, DELETE takes something away.
+pub fn send(socket: str, how: str, path: str) -> Wire needs { std.sys.Unix, std.sys.Net } {
     let got = try std.sys.Unix.connect(socket)
     match move got {
         .Err(_) => Wire.new(-1)
         .Ok(fd) => {
             let question = std.bytes.of_str(
-                "GET $path HTTP/1.1\r\nHost: podman\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+                "$how $path HTTP/1.1\r\nHost: podman\r\nAccept: */*\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             )
             let asked = try {
                 let _ = std.sys.Net.send(fd, question)?
@@ -144,6 +148,11 @@ pub fn Wire.feed(mut w: Wire, more: [u8]) {
                 }
             } else if stop == at {
                 w.head = false
+                // Done, or done already: neither has a body.
+                if w.status == 204 || w.status == 304 {
+                    w.chunked = false
+                    w.left = 0
+                }
                 if w.chunked { w.left = 0 } else if w.left == 0 { w.over = true }
             } else {
                 let line = w.came.view_of()[at..stop].to_vec()
@@ -192,4 +201,20 @@ pub fn Wire.line(mut w: Wire) -> Option<Vec<u8>> {
     let rest = w.body.view_of()[end + 1..].to_vec()
     w.body = move rest
     .Some(move line)
+}
+
+/// A name as a part of an address, which it cannot leave.
+pub fn part(name: str) -> str {
+    let digits = std.bytes.of_str("0123456789ABCDEF")
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    for b in std.bytes.of_str(name) {
+        let plain = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-'
+            || b == '_' || b == '.' || b == '~'
+        if plain { out.push_byte(b) } else {
+            out.push_byte('%')
+            out.push_byte(digits[(b >> 4).to_u64()])
+            out.push_byte(digits[(b & 15u8).to_u64()])
+        }
+    }
+    out.to_str() ?? ""
 }

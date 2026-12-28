@@ -122,19 +122,57 @@ priv fn groups(key: str) -> Vec<Group> {
     }
 }
 
-pub fn listing(key: str, all_up: bool, now: i64) -> berth.feed.News {
+/// What was done to the demo's containers, volumes and images, and what is on its way.
+pub struct World {
+    /// Container, its state, and since when.
+    priv states: Vec<(str, berth.podman.State, i64)> = []
+    /// Containers, images and volumes that were deleted.
+    priv gone: Vec<str> = []
+    /// Questions, and when they get their answers.
+    priv due: Vec<(u64, berth.call.Call)> = []
+    /// Milliseconds that starting something takes; none in tests.
+    pub pace: u64 = 0
+}
+
+pub fn World.new() -> World { World {} }
+
+priv fn World.state(w: World, id: str, up: bool, now: i64) -> (berth.podman.State, i64) {
+    for x in w.states { if x.0 == id { return (x.1, x.2) } }
+    if up { (.Running, now - 8040) } else { (.Stopped, now - 2 * 86400) }
+}
+
+priv fn image_id(name: str) -> str {
+    // Long and strange as a real one, and always the same.
+    let digits = "0123456789abcdef"
+    let n: u64 = 7919
+    for b in std.bytes.of_str(name) { n = (n * 31 + b.to_u64()) % 1_000_000_007 }
+    let out = ""
+    for _ in 0..64u64 {
+        n = (n * 48271 + 11) % 1_000_000_007
+        let d = n / 16 % 16
+        out.push(digits[d..d + 1])
+    }
+    out
+}
+
+pub fn listing(key: str, world: World, now: i64) -> berth.feed.News {
     let all: Vec<berth.podman.Container> = []
     for g in groups(key) {
-        let (up, own) = (g.up || all_up, !g.folder.is_empty())
+        let own = !g.folder.is_empty()
         for b in g.boxes {
+            let id = "${g.project}/${b.name}"
+            if world.gone.contains(id) { continue }
+            let (state, since) = world.state(id, g.up, now)
+            let up = !(state is .Stopped)
             all.push(berth.podman.Container {
-                id: "${g.project}/${b.name}"
+                id
                 name: if own { "${g.project}-${b.name}-1" } else { b.name.clone() }
                 image: b.image.clone()
-                state: if up { .Running } else { .Stopped }
+                image_id: image_id(b.image)
+                state
                 health: if up && b.name == "postgres" { .Good } else { .Unknown }
-                started: now - 8040
-                ended: if up { 0 } else { now - 2 * 86400 }
+                started: if up { since } else { now - 9 * 86400 }
+                ended: if up { 0 } else { since }
                 ports: if b.host > 0 {
                     [berth.podman.Port { host: b.host, inside: b.inside, open: b.open }]
                 } else {
@@ -161,11 +199,14 @@ priv fn wave(seed: u64, t: u64) -> f64 {
 }
 
 /// The figures after so many looks, two seconds apart.
-pub fn figures(key: str, all_up: bool, look: u64) -> berth.feed.News {
+pub fn figures(key: str, world: World, look: u64) -> berth.feed.News {
     let all: Vec<berth.podman.Sample> = []
     for g in groups(key) {
-        if !g.up && !all_up { continue }
         for b in g.boxes {
+            if world.gone.contains("${g.project}/${b.name}")
+                || world.state("${g.project}/${b.name}", g.up, 0).0 is .Stopped {
+                continue
+            }
             let spent: f64 = 0.0
             for t in 0..look + 1 {
                 spent += b.cpu.to_f64() * wave(all.len(), t) / 100.0 * 2000000000.0
@@ -175,6 +216,8 @@ pub fn figures(key: str, all_up: bool, look: u64) -> berth.feed.News {
                 memory: b.mb * 1048576
                 cpu: spent.to_u64()
                 at: (look + 1) * 2_000_000_000
+                came: (spent / 9000.0).to_u64()
+                went: (spent / 4000.0).to_u64()
             })
         }
     }
@@ -199,6 +242,7 @@ priv fn said(nth: u64, at: i64) -> (u64, berth.podman.Said) {
 
 /// The first look at both computers, so many looks at the figures, and the logs.
 pub fn start(mut s: berth.app.App, looks: u64) {
+    if s.now_ms == 0 { s.now_ms = s.now * 1000 }
     for i in 0..s.sites.len() {
         let key = s.sites[i].key.clone()
         s.sites[i].feed.home = "/home/you"
@@ -212,11 +256,262 @@ pub fn start(mut s: berth.app.App, looks: u64) {
                 berth.podman.Room { memory: 23 * gb, free: 17 * gb }
             }
         })
-        let _ = s.hear(i, listing(key, false, s.now))
-        for t in 0..looks { let _ = s.hear(i, figures(key, false, t)) }
+        let _ = s.hear(i, listing(key, s.world, s.now))
+        for t in 0..looks {
+            let _ = s.hear(i, dated(figures(key, s.world, t), s.now_ms, looks - t))
+        }
     }
     s.looks = looks
     s.choose_project("bakery")
+}
+
+/// Figures as of so many looks ago.
+priv fn dated(move n: berth.feed.News, now: i64, ago: u64) -> berth.feed.News {
+    match move n {
+        .Figures { all } => {
+            let at = (now * 1_000_000).to_u64() - ago * 2_000_000_000
+            .Figures {
+                all: [berth.podman.Sample {
+                    id: x.id.clone(), memory: x.memory, cpu: x.cpu, at, came: x.came, went: x.went
+                } for x in all]
+            }
+        }
+        other => move other
+    }
+}
+
+// ---- Podman itself ------------------------------------------------------------------------------
+
+/// Answers what was asked, each thing in its time. Whether anything was answered.
+pub fn serve(mut s: berth.app.App) -> bool {
+    let now = s.ns
+    for c in std.mem.take(mut s.calls) {
+        let long: u64 = if c.path.ends_with("/start") {
+            700
+        } else if c.path.ends_with("/stop") {
+            500
+        } else if c.how == "DELETE" {
+            250
+        } else if c.to is .Copy {
+            900
+        } else {
+            60
+        }
+        s.world.due.push((now + long * s.world.pace * 10_000, c.clone()))
+    }
+    let new = false
+    let k: u64 = 0
+    while k < s.world.due.len() {
+        if s.world.due[k].0 > now {
+            k += 1
+            continue
+        }
+        let d = s.world.due.remove(k) ?? break
+        let a = answer(mut s, d.1)
+        s.answered(d.1, a)
+        new = true
+    }
+    new
+}
+
+/// Until nothing is asked any more; for tests, where nothing takes any time.
+pub fn settle(mut s: berth.app.App) {
+    for _ in 0..400u64 {
+        s.ns += 100_000_000
+        let some = serve(mut s)
+        if !s.tend() && !some && s.calls.is_empty() && s.jobs.is_empty() { return }
+    }
+}
+
+priv fn good(text: str) -> berth.call.Answer {
+    berth.call.Answer { good: true, body: std.bytes.of_str(text)[..].to_vec() }
+}
+
+/// Does what is asked to the demo's containers, and says what Podman would.
+priv fn answer(mut s: berth.app.App, c: berth.call.Call) -> berth.call.Answer {
+    let i: u64 = 0
+    while i < s.sites.len() && s.sites[i].key != c.key { i += 1 }
+    if i == s.sites.len() { return berth.call.refused("the computer is not connected") }
+    if c.to is .Ping {
+        return berth.call.Answer {
+            good: true, took: if c.key.is_empty() { 600_000 } else { 14_000_000 }
+        }
+    }
+    if c.path == "/images/json" { return good(images_json(c.key, s.world, s.now)) }
+    if c.path == "/volumes/json" { return good(volumes_json(c.key, s.world, s.now)) }
+    if c.path == "/system/df" { return good(disk_json(c.key, s.world, s.now)) }
+    if c.to is .Drop {
+        for x in stored(c.key) {
+            let name = if x.0.is_empty() { image_id("${x.2}") } else { x.0.clone() }
+            if c.path.ends_with("=${berth.http.part(name)}")
+                || c.path == "/volumes/${berth.http.part(name)}" {
+                s.world.gone.push(name)
+            }
+        }
+        return good("{}")
+    }
+    if c.to is .Copy { return good("") }
+    for p in s.sites[i].projects {
+        for b in p.boxes {
+            let base = "/containers/${berth.http.part(b.id)}"
+            if c.path == "$base/json" { return good(details_json(b)) }
+            let to: Option<berth.podman.State> = if c.path == "$base/start" {
+                .Some(.Running)
+            } else if c.path == "$base/stop" {
+                .Some(.Stopped)
+            } else if c.path == "$base/pause" {
+                .Some(.Paused)
+            } else if c.path == "$base/unpause" {
+                .Some(.Running)
+            } else {
+                .None
+            }
+            if to is .None && c.how != "DELETE" { continue }
+            if to is .None && !c.path.starts_with("$base?") { continue }
+            let id = b.id.clone()
+            if to is .Some(state) {
+                // Pausing does not change when it was started.
+                let since = if c.path.ends_with("pause") { b.started } else { s.now }
+                s.world.states.retain { x => x.0 != id }
+                s.world.states.push((id.clone(), state, since))
+            } else { s.world.gone.push(id.clone()) }
+            let news = listing(c.key, s.world, s.now)
+            let _ = s.hear(i, news)
+            return good("[]")
+        }
+    }
+    berth.call.refused("no such container")
+}
+
+priv fn quoted(text: str) -> str { std.json.encode(text) }
+
+priv fn details_json(c: berth.podman.Container) -> str {
+    let at = c.id.find("/") ?? 0
+    let (project, name) = (c.id[..at].clone(), c.id[at + 1..].clone())
+    let postgres = c.image.contains("postgres")
+    let env: Vec<str> = ["PATH=/usr/local/bin:/usr/bin:/bin", "TZ=UTC"]
+    if postgres {
+        env.push("POSTGRES_DB=$project")
+        env.push("POSTGRES_PASSWORD=only-for-the-demo")
+    } else if name == "web" {
+        env.push("DATABASE_URL=postgres://$project:only-for-the-demo@postgres:5432/$project")
+        env.push("LOG_LEVEL=info")
+        env.push("SESSION_SECRET=only-for-the-demo")
+    }
+    let volume = if postgres {
+        "${project}_pgdata"
+    } else if c.image.contains("mongo") {
+        "${project}_mongo"
+    } else {
+        ""
+    }
+    let to = if postgres { "/var/lib/postgresql" } else { "/data/db" }
+    let mounts = if !volume.is_empty() {
+        "{\"Type\":\"volume\",\"Name\":\"$volume\",\"Source\":\"/home/you/.local/share/containers/storage/volumes/$volume/_data\",\"Destination\":\"$to\",\"RW\":true}"
+    } else if name == "web" {
+        "{\"Type\":\"bind\",\"Source\":\"/home/you/src/$project/recipes\",\"Destination\":\"/app/recipes\",\"RW\":false}"
+    } else {
+        ""
+    }
+    // The database comes before the web page.
+    let needs = if name == "web" && project == "bakery" {
+        "[\"bakery/postgres\",\"bakery/mongodb\"]"
+    } else {
+        "[]"
+    }
+    let net = if c.networks.is_empty() { "none" } else { c.networks[0].clone() }
+    let path = if postgres { "docker-entrypoint.sh" } else { "/$name" }
+    let args = if postgres { "[\"postgres\"]" } else { "[]" }
+    "{\"Id\":${quoted(c.id)},\"ImageName\":${quoted(c.image)},\"Path\":\"$path\",\"Args\":$args,\"Dependencies\":$needs,\"Mounts\":[$mounts],\"Config\":{\"Env\":${std.json.encode(env)},\"WorkingDir\":\"${if name == "web" { "/app" } else { "/" }}\",\"User\":\"\"},\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"unless-stopped\"}},\"NetworkSettings\":{\"Networks\":{\"$net\":{\"IPAddress\":\"10.89.0.6\"}}},\"State\":{\"Running\":${c.up()},\"ExitCode\":${c.exit}}}"
+}
+
+/// Name (empty: none), project (of a volume), MB and days, and whether it is an image. Those of
+/// containers come from the containers.
+priv fn stored(key: str) -> Vec<(str, str, u64, i64, bool)> {
+    let out: Vec<(str, str, u64, i64, bool)> = []
+    let sizes: [u64; 7] = [482, 911, 236, 288, 74, 610, 139]
+    let n: u64 = 0
+    for g in groups(key) {
+        for b in g.boxes {
+            out.push((b.image.clone(), "", sizes[n % 7], 9 + n.to_i64() * 11, true))
+            n += 1
+        }
+    }
+    for x in [
+        ("docker.io/library/postgres:17-alpine", 276u64, 201i64),
+        ("localhost/bakery:before-the-move", 233, 64),
+        ("docker.io/library/node:22", 1126, 118),
+        ("", 1840, 31),
+        ("", 912, 33),
+        ("", 907, 47),
+    ] {
+        out.push((x.0.clone(), "", x.1, x.2, true))
+    }
+    let long = image_id("a volume without a name")
+    for x in [("bakery_mongo", "bakery", 840u64, 96i64), ("bakery_pgdata", "bakery", 610, 96), (
+        "observatory_pgdata", "observatory", 1130, 210,
+    ), ("greenhouse_models", "greenhouse", 6960, 122),
+        ("greenhouse_pgdata", "greenhouse", 2660, 122), (
+            "tide-table_influx", "tide-table", 1740, 43,
+        ), (long, "", 4200, 214), ("old-photographs", "", 590, 390)] {
+        out.push((x.0.clone(), x.1.clone(), x.2, x.3, false))
+    }
+    out
+}
+
+priv fn there(w: World, x: (str, str, u64, i64, bool)) -> bool {
+    !w.gone.contains(if x.0.is_empty() { image_id("${x.2}") } else { x.0.clone() })
+}
+
+priv fn images_json(key: str, w: World, now: i64) -> str {
+    let out = ""
+    for x in stored(key) {
+        if !x.4 || !there(w, x) { continue }
+        if !out.is_empty() { out.push(",") }
+        let id = image_id(if x.0.is_empty() { "${x.2}" } else { x.0.clone() })
+        let tags = if x.0.is_empty() { "null" } else { "[${quoted(x.0)}]" }
+        out.push(
+            "{\"Id\":\"$id\",\"RepoTags\":$tags,\"Size\":${x.2 * 1048576},\"Created\":${now - x.3 * 86400}}"
+        )
+    }
+    "[$out]"
+}
+
+priv fn volumes_json(key: str, w: World, now: i64) -> str {
+    let out = ""
+    for x in stored(key) {
+        if x.4 || !there(w, x) { continue }
+        if !out.is_empty() { out.push(",") }
+        let when = std.time.format_civil(
+            std.time.at_offset(std.time.Timestamp { ns: (now - x.3 * 86400) * 1_000_000_000 }, 0),
+            "%Y-%m-%dT%H:%M:%SZ",
+        )
+        let label = if x.1.is_empty() {
+            "{}"
+        } else {
+            "{\"com.docker.compose.project\":\"${x.1}\"}"
+        }
+        out.push("{\"Name\":\"${x.0}\",\"CreatedAt\":\"$when\",\"Labels\":$label}")
+    }
+    "[$out]"
+}
+
+priv fn disk_json(key: str, w: World, _now: i64) -> str {
+    let (images, volumes, sum) = ("", "", 0u64)
+    for x in stored(key) {
+        if !there(w, x) { continue }
+        if x.4 {
+            if !images.is_empty() { images.push(",") }
+            images.push(
+                "{\"ImageID\":\"${image_id(if x.0.is_empty() { "${x.2}" } else { x.0.clone() })}\",\"UniqueSize\":${x.2 * 1048576 * 3 / 5}}"
+            )
+            sum += x.2 * 1048576 * 3 / 4
+        } else {
+            if !volumes.is_empty() { volumes.push(",") }
+            volumes.push("{\"VolumeName\":\"${x.0}\",\"Size\":${x.2 * 1048576}}")
+        }
+    }
+    "{\"ImagesSize\":$sum,\"Images\":[$images],\"Volumes\":[$volumes]}"
 }
 
 pub fn prefs() -> berth.prefs.Prefs {
@@ -239,9 +534,9 @@ pub fn logs(mut s: berth.app.App) {
 pub fn goes_on(mut s: berth.app.App) {
     let look = s.looks
     s.looks += 1
-    let _ = if look == 47 { s.hear(0, listing("", true, s.now)) } else { false }
+    if look == 47 { s.want(0, .Start, .Project { name: "observatory" }) }
     for i in 0..s.sites.len() {
-        let _ = s.hear(i, figures(s.sites[i].key, look > 47 && i == 0, look))
+        let _ = s.hear(i, dated(figures(s.sites[i].key, s.world, look), s.now_ms, 0))
     }
     if s.at == 0 && s.sites[0].project == "bakery" {
         let (who, l) = said(look, s.now * 1000)

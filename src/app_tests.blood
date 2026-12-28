@@ -2,37 +2,42 @@
 namespace berth.app_tests
 
 /// The demo in a scene of 1280 by 820.
-priv struct Desk { s: berth.app.App, w: ui.Scene<berth.app.Msg>, sh: ui.Window }
+pub struct Desk { pub s: berth.app.App, w: ui.Scene<berth.app.Msg>, sh: ui.Window }
 
-const NOW: i64 = 1798167400
+pub const NOW: i64 = 1798167400
 
-priv fn Desk.new() -> Desk {
+pub fn Desk.new() -> Desk { Desk.with(ui.MotionPref.Instant) }
+
+/// `Full`: everything moves, as it does on a screen.
+pub fn Desk.with(motion: ui.MotionPref) -> Desk {
     let s = berth.app.App.new(berth.demo.prefs(), berth.prefs.Seen.new(), true)
     s.now = NOW
     s.ns = 5_000_000_000
     berth.demo.start(mut s, 45)
     let w = ui.Scene.open<berth.app.Msg>(2048, 1280.0, 820.0)
-    w.prefer(ui.MotionPref.Instant)
+    w.prefer(motion)
     let d = Desk { s: move s, w: move w, sh: ui.Window.headless(ui.tokens.Theme.Light) }
     d.look()
     d
 }
 
-priv fn Desk.look(mut d: Desk) {
+pub fn Desk.look(mut d: Desk) {
     d.w.invalidate()
     let _ = d.w.step_with(d.s, mut d.sh, ui.OutlineText {}, berth.view.draw)
 }
 
-priv fn Desk.put(mut d: Desk, ev: ui.Input) {
+pub fn Desk.put(mut d: Desk, ev: ui.Input) {
     d.w.input_with(mut d.s, ev, berth.view.draw, |mut s, move m, move cmds| {
         s.on(move m, mut cmds)
         move cmds
     })
+    // What was asked of the demo's Podman is done at once.
+    berth.demo.settle(mut d.s)
     d.look()
 }
 
 /// `j`, `shift-g`, `ctrl-p`, `enter`, with spaces between.
-priv fn Desk.press(mut d: Desk, keys: str) {
+pub fn Desk.press(mut d: Desk, keys: str) {
     for k in keys.split(" ") {
         let mods = ui.Mods { cmd: k.starts_with("ctrl-"), shift: k.starts_with("shift-") }
         let name = k.replace("ctrl-", "").replace("shift-", "")
@@ -41,22 +46,33 @@ priv fn Desk.press(mut d: Desk, keys: str) {
             "esc" => .Escape
             "down" => .Down
             "up" => .Up
+            "tab" => .Tab
+            "space" => .Space
+            "pagedown" => .PageDown
             _ => .Char { ch: name.byte(0).to_u32() }
         }
         d.put(.Key { key, mods })
     }
 }
 
-priv fn Desk.type(mut d: Desk, text: str) { d.put(.Commit { text: text.clone() }) }
+/// As if a button with this meaning was pressed.
+pub fn Desk.send(mut d: Desk, move m: berth.app.Msg) {
+    let cmds = ui.Cmds.new<berth.app.Msg>()
+    d.s.on(move m, mut cmds)
+    berth.demo.settle(mut d.s)
+    d.look()
+}
 
-priv fn Desk.click(mut d: Desk, x: f32, y: f32) {
+pub fn Desk.type(mut d: Desk, text: str) { d.put(.Commit { text: text.clone() }) }
+
+pub fn Desk.click(mut d: Desk, x: f32, y: f32) {
     d.put(.Move { x, y })
     d.put(.Down { x, y })
     d.put(.Up { x, y })
 }
 
-priv fn Desk.project(d: Desk) -> str { d.s.sites[d.s.at].project.clone() }
-priv fn Desk.row(d: Desk) -> u64 { d.s.sites[d.s.at].row_at() ?? 99 }
+pub fn Desk.project(d: Desk) -> str { d.s.sites[d.s.at].project.clone() }
+pub fn Desk.row(d: Desk) -> u64 { d.s.sites[d.s.at].row_at() ?? 99 }
 
 test "keys move through projects and containers" {
     let d = Desk.new()
@@ -120,8 +136,8 @@ test "the finder's list is walked, and escape closes it" {
 test "settings are opened and closed, and keep the list's keys away" {
     let d = Desk.new()
     d.press("ctrl-, j")
-    assert d.s.settings && d.project() == "bakery"
-    d.press("esc")
+    assert d.s.settings && d.project() == "bakery" && d.s.settings_query.value == "j"
+    d.press("esc esc")
     assert !d.s.settings
     d.press("j")
     assert d.project() == "printer"
@@ -164,7 +180,12 @@ test "the log stays at its end, unless it is moved" {
 test "what starts comes down, and what ran before just stands" {
     let d = Desk.new()
     assert d.s.falling == 0
-    for _ in 0..4u64 { berth.demo.goes_on(mut d.s) }
+    for _ in 0..5u64 {
+        d.s.now_ms += 2000
+        berth.demo.goes_on(mut d.s)
+        if d.s.falling > 0 { break }
+        berth.demo.settle(mut d.s)
+    }
     assert d.s.falling > d.s.ns
     assert d.s.sites[0].projects[1].name == "observatory" && d.s.sites[0].projects[1].up() == 4
 }
@@ -205,5 +226,14 @@ test "every size, theme and sheet can be drawn" {
             d.s.on(.Size { w, h, focused: true }, mut cmds)
             d.look()
         }
+    }
+}
+
+test "the cursor is in the box as soon as it opens, though it still moves" {
+    for (keys, inside) in [("ctrl-p", true), ("ctrl-,", false)] {
+        let d = Desk.with(ui.MotionPref.Full)
+        d.press(keys)
+        d.type("tray")
+        assert (if inside { d.s.find.value } else { d.s.settings_query.value }) == "tray"
     }
 }

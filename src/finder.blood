@@ -1,0 +1,348 @@
+/// Ctrl+P: every project, container and command, by any part of its name.
+///
+/// After BoltTorrent's command palette (2.4.1, `views/palette.rs`), Copyright 2026 Piwqust,
+/// Apache-2.0: it opens with what is likely, and the best answer comes first.
+namespace berth.app
+
+priv fn letter(b: u8) -> bool {
+    b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b >= 0x80
+}
+
+/// A word of `text` begins with `w`.
+priv fn begins(text: str, w: str) -> bool {
+    if text.len() < w.len() { return false }
+    for i in 0..text.len() - w.len() + 1 {
+        if i > 0 && letter(text.byte(i - 1)) { continue }
+        let same = true
+        for j in 0..w.len() {
+            if text.byte(i + j) != w.byte(j) {
+                same = false
+                break
+            }
+        }
+        if same { return true }
+    }
+    false
+}
+
+/// How well a name answers what was typed; less is better. Every word typed has to begin a word
+/// of it, or at least be in it.
+pub fn rank(name: str, more: str, typed: str) -> Option<u64> {
+    let (name, more) = (berth.words.small(name), berth.words.small(more))
+    let total: u64 = 0
+    let first = true
+    for w in berth.words.small(typed).split(" ") {
+        if w.is_empty() { continue }
+        total += if name == w {
+            0
+        } else if first && name.starts_with(w) {
+            1
+        } else if begins(name, w) {
+            2
+        } else if name.contains(w) {
+            5
+        } else if begins(more, w) {
+            7
+        } else {
+            return .None
+        }
+        first = false
+    }
+    .Some(total)
+}
+
+/// One thing that can be done. `keys`: a key means just this.
+priv fn doing(
+    site: u64, what: berth.act.What, of: Of, name: str, more: str, key: str, keys: bool,
+) -> Item {
+    Item {
+        name: "${what.name()} $name"
+        more: more.clone()
+        icon: what.icon()
+        key: if keys { key.clone() } else { "" }
+        go: .Do { site, what, of: of.clone() }
+    }
+}
+
+/// What can be done with a project now. `keys`: it is the chosen one, and they mean it.
+fn App.of_project(s: App, i: u64, name: str, keys: bool) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for q in s.sites[i].projects {
+        if q.name != name { continue }
+        let (n, up) = (q.boxes.len(), q.up())
+        let of: Of = .Project { name: name.clone() }
+        if up > 0 {
+            out.push(
+                doing(i, .Restart, of, name, "the whole project, ${containers(up)}", "R", keys)
+            )
+            out.push(doing(i, .Stop, of, name, "the whole project, ${containers(up)}", "S", keys))
+        }
+        if up < n {
+            out.push(doing(
+                i,
+                .Start,
+                of,
+                name,
+                if up > 0 { "the other ${n - up}" } else { "the whole project, ${containers(n)}" },
+                if up == 0 { "S" } else { "" },
+                keys,
+            ))
+        }
+        let folder = s.folder_of(i, name)
+        if !folder.is_empty() {
+            if s.sites[i].here() {
+                out.push(Item {
+                    name: "Open the folder of $name"
+                    more: q.about.clone()
+                    icon: "folder"
+                    key: if keys { "F" } else { "" }
+                    go: .OpenFolder { path: folder.clone() }
+                })
+            }
+            out.push(Item {
+                name: "Compose up $name"
+                more: "makes what its file says"
+                icon: "package"
+                go: .Compose { site: i, name: name.clone() }
+            })
+        }
+        out.push(doing(i, .Delete, of, name, "its containers; volumes stay", "D", keys))
+    }
+    out
+}
+
+fn App.of_box(
+    _s: App, i: u64, c: berth.podman.Container, name: str, project: str, keys: bool,
+) -> Vec<Item> {
+    let out: Vec<Item> = []
+    let of: Of = .Box { id: c.id.clone() }
+    match c.state {
+        .Running => {
+            out.push(doing(i, .Restart, of, name, project, "R", keys))
+            out.push(doing(i, .Stop, of, name, project, "S", keys))
+            out.push(Item {
+                name: "Shell in $name"
+                more: project.clone()
+                icon: "terminal"
+                key: if keys { "T" } else { "" }
+                go: .ShellIn { site: i, id: c.id.clone() }
+            })
+            out.push(doing(i, .Pause, of, name, project, "P", keys))
+        }
+        .Paused => {
+            out.push(doing(i, .Resume, of, name, project, "P", keys))
+            out.push(doing(i, .Stop, of, name, project, "", keys))
+        }
+        .Moving => out.push(doing(i, .Stop, of, name, project, "S", keys))
+        .Stopped => out.push(doing(i, .Start, of, name, project, "S", keys))
+    }
+    out.push(Item {
+        name: "Settings of $name"
+        more: project.clone()
+        icon: "settings-2"
+        go: .Details { site: i, id: c.id.clone() }
+    })
+    out.push(doing(i, .Delete, of, name, project, "D", keys))
+    out
+}
+
+/// Everything that can be done with what is chosen.
+fn App.open_menu(mut s: App, project: bool, mut cmds: ui.Cmds<Msg>) {
+    if !(s.page is .Projects) { return }
+    if project { s.pane = .Projects }
+    let i = s.at
+    let .Some(p) = s.sites[i].at() else { return }
+    let name = s.sites[i].projects[p].name.clone()
+    let items: Vec<Item> = []
+    let words = name.clone()
+    if s.pane is .Boxes && s.sites[i].row_at() is .Some(r) {
+        words = s.sites[i].projects[p].shorts[r].clone()
+        items = s.of_box(i, s.sites[i].projects[p].boxes[r], words, name, true)
+    } else { items = s.of_project(i, name, true) }
+    s.only_items = move items
+    s.open_finder("What to do with $words", mut cmds)
+}
+
+fn App.open_finder(mut s: App, hint: str, mut cmds: ui.Cmds<Msg>) {
+    s.finder = true
+    s.find_hint = hint.clone()
+    s.find.set("")
+    s.found()
+    cmds.focus(place(FIND_BOX))
+}
+
+/// What is answered to what was typed.
+fn App.found(mut s: App) {
+    s.items = if s.only_items.is_empty() { s.answers(s.find.value) } else {
+        let typed = s.find.value.trim().clone()
+        [x.clone() for x in s.only_items if rank(x.name, x.more, typed) is .Some(_)]
+    }
+    s.item = 0
+    s.found_top = 0.0
+}
+
+fn App.commands(s: App, typed: str) -> Vec<Item> {
+    let out: Vec<Item> = []
+    if typed.is_empty() && s.sites[s.at].at() is .Some(p) {
+        // The first two; what can be done with everything is offered only to who asks for it.
+        let first = s.of_project(s.at, s.sites[s.at].projects[p].name, s.pane is .Projects)
+        for i in 0..std.num.min(first.len(), 2) { out.push(first[i].clone()) }
+    }
+    let a = s.chosen_link()
+    if !a.is_empty() {
+        out.push(Item {
+            name: "Open $a", icon: "external-link", key: "O", go: .Open { address: a.clone() }
+        })
+    }
+    for i in 0..s.sites.len() {
+        if i != s.at {
+            out.push(Item {
+                name: "Go to ${s.sites[i].name()}"
+                icon: if s.sites[i].here() { "laptop" } else { "tower" }
+                key: "M"
+                go: .Site { i }
+            })
+        }
+    }
+    for (page, name, icon, key) in [
+        (Page.Projects, "Projects", "layers", "1"),
+        (Page.Store { kind: .Images }, "Images", "package", "2"),
+        (Page.Store { kind: .Volumes }, "Volumes", "disk", "3"),
+    ] {
+        if s.page != page {
+            out.push(Item {
+                name: name.clone(), icon: icon.clone(), key: key.clone(), go: .ToPage { page }
+            })
+        }
+    }
+    out.push(Item { name: "Search the logs", icon: "search", key: "/", go: .SearchLogs })
+    if !(s.prefs.mode is .Dark) {
+        out.push(Item { name: "Dark theme", icon: "moon", go: .Set { to: .Mode { v: .Dark } } })
+    }
+    if !(s.prefs.mode is .Light) {
+        out.push(Item { name: "Light theme", icon: "sun", go: .Set { to: .Mode { v: .Light } } })
+    }
+    if !(s.prefs.mode is .System) {
+        out.push(Item {
+            name: "Theme of the system", icon: "sun-moon", go: .Set { to: .Mode { v: .System } }
+        })
+    }
+    for x in SECTIONS {
+        out.push(Item {
+            name: "Settings: ${x.name()}"
+            icon: x.icon()
+            key: if x is .Appearance { "Ctrl ," } else { "" }
+            go: .Section { s: x }
+        })
+    }
+    out.push(Item { name: "Search the settings", icon: "search", go: .SearchSettings })
+    out.push(Item { name: "Larger text", icon: "type", key: "Ctrl +", go: .TextBy { by: 1 } })
+    out.push(Item { name: "Smaller text", icon: "type", key: "Ctrl -", go: .TextBy { by: -1 } })
+    out.push(Item {
+        name: "Text of the usual size", icon: "type", key: "Ctrl 0", go: .TextBy { by: 0 }
+    })
+    out.push(Item { name: "Close the window", icon: "cap-close", key: "Ctrl W", go: .CloseWindow })
+    out.push(Item { name: "Quit berth", icon: "x", key: "Ctrl Q", go: .Quit })
+    if typed.is_empty() { return out }
+    for i in 0..s.sites.len() {
+        let far = if i == s.at { "" } else { " on ${s.sites[i].name()}" }
+        for q in s.sites[i].projects {
+            let all = s.of_project(i, q.name, false)
+            // Alone, it is called as its project is.
+            if q.boxes.len() > 1 {
+                for j in 0..q.boxes.len() {
+                    for x in s.of_box(i, q.boxes[j], q.shorts[j], q.name, false) {
+                        all.push(x.clone())
+                    }
+                }
+            }
+            for x in all {
+                let y = x.clone()
+                y.more = "${x.more}$far"
+                out.push(move y)
+            }
+        }
+    }
+    out
+}
+
+/// The address of the chosen container, or nothing.
+fn App.chosen_link(s: App) -> str {
+    if s.chosen() is .Some(c) { s.sites[s.at].link_of(c) } else { "" }
+}
+
+/// What is listed for what was typed.
+pub fn App.answers(s: App, typed: str) -> Vec<Item> {
+    let typed = typed.trim().clone()
+    let all: Vec<Item> = []
+    let ranks: Vec<u64> = []
+    for i in 0..s.sites.len() {
+        // What is on the computer looked at comes before the same on another.
+        let far: u64 = if i == s.at { 0 } else { 1 }
+        let where = s.sites[i].name()
+        for p in s.sites[i].projects {
+            let colour = s.colour(p.name)
+            if typed.is_empty() && far > 0 { continue }
+            if (
+                if typed.is_empty() { Option<u64>.Some(0) } else { rank(p.name, where, typed) }
+            ) is .Some(r) {
+                all.push(Item {
+                    name: p.name.clone()
+                    more: where.clone()
+                    state: if p.live() { .Running } else { .Stopped }
+                    colour
+                    go: .GoProject { site: i, name: p.name.clone() }
+                })
+                ranks.push(r * 4 + far)
+            }
+            if typed.is_empty() { continue }
+            for j in 0..p.boxes.len() {
+                let more = "${p.name} on $where"
+                if rank(p.shorts[j], more, typed) is .Some(r) {
+                    all.push(Item {
+                        name: p.shorts[j].clone()
+                        more: move more
+                        state: p.boxes[j].state
+                        colour
+                        go: .GoBox { site: i, id: p.boxes[j].id.clone() }
+                    })
+                    ranks.push(r * 4 + 2 + far)
+                }
+            }
+        }
+    }
+    for c in s.commands(typed) {
+        // What takes something away is never the first answer to a name alone; what is on another
+        // computer comes after the same on this one.
+        let later: u64 = match c.go {
+            .Do { site, what, .. } => (
+                if what is .Delete { 8 } else { 0 }
+            ) + (if site == s.at { 0 } else { 1 })
+            .ShellIn {
+                site, ..
+            } | .Details { site, .. } | .Compose { site, .. } => if site == s.at {
+                0
+            } else {
+                1
+            }
+            _ => 0
+        }
+        if typed.is_empty() {
+            all.push(c.clone())
+            ranks.push(1)
+        } else if rank(c.name, c.more, typed) is .Some(r) {
+            all.push(c.clone())
+            ranks.push(r * 4 + 1 + later)
+        }
+    }
+    // The best first; of equals the earlier.
+    let most: u64 = if typed.is_empty() { 24 } else { 40 }
+    let out: Vec<Item> = []
+    let r: u64 = 0
+    while out.len() < most && r < 200 {
+        for i in 0..all.len() { if ranks[i] == r && out.len() < most { out.push(all[i].clone()) } }
+        r += 1
+    }
+    out
+}
+

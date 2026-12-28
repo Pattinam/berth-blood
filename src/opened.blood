@@ -1,0 +1,469 @@
+/// The open container: its figures, its past as a graph, its logs and its settings.
+namespace berth.opened
+
+priv fn figure(mut v: ui.View<berth.app.Msg>, name: str, value: str, p: berth.theme.Palette) {
+    let parts = (if value.is_empty() { "–" } else { value.clone() }).split(" ")
+    v.col(name, ui.Box { w: .Hug }) { mut v =>
+        berth.view.say(mut v, "name", name, p, 12.5, berth.theme.REGULAR, p.faint)
+        v.row("value", ui.Box { w: .Hug, align: .Baseline, gap: p.u(4.0) }) { mut v =>
+            berth.view.say(mut v, "n", parts[0], p, 27.0, berth.theme.CLOSE, p.ink)
+            if parts.len() > 1 {
+                berth.view.say(mut v, "unit", parts[1], p, 13.5, berth.theme.MEDIUM, p.soft)
+            }
+        }
+    }
+}
+
+pub fn panel(s: berth.app.App, mut v: ui.View<berth.app.Msg>, wide: f32) {
+    let p = s.pal
+    let .Some(c) = s.chosen() else { return }
+    let name = s.sites[s.at].short(c.id)
+    let (state, look) = s.state_words(c)
+    let words = if c.up() && !look && s.sites[s.at].phase(c.id) is .Still {
+        "running for $state"
+    } else {
+        state.clone()
+    }
+    let t = v.spring("opened", 1.0, berth.view.POP)
+    v.col("open", ui.Box {
+        w: if s.widths().0 > 0.0 { berth.view.fixed(p.u(wide)) } else { .Fill }
+        h: .Fill
+        style: v.style(ui.Style {
+            bg: .Some(p.panel), radius: 12.0, clip_children: true, opacity: berth.view.lead(t)
+        })
+    }) { mut v =>
+        v.row("head", ui.Box {
+            h: berth.view.fixed(p.u(berth.app.HEAD))
+            align: .Center
+            gap: p.u(8.0)
+            pad: ui.Insets { left: p.u(22.0), right: p.u(18.0), top: p.u(4.0), bottom: 0.0 }
+        }) { mut v =>
+            v.col("names", ui.Box { w: .Fill }) { mut v =>
+                berth.view.cut(mut v, "name", name, .Fill, p, 26.0, berth.theme.BOLD, p.ink)
+                berth.view.cut(
+                    mut v, "about", "${berth.words.image(c.image)}, $words", .Fill, p, 13.5,
+                    berth.theme.REGULAR, if look { p.warn } else { p.soft },
+                )
+            }
+            let link = s.sites[s.at].link_of(c)
+            if !link.is_empty() {
+                berth.view.button(
+                    mut v,
+                    "address",
+                    "external-link",
+                    if wide > 460.0 { link.clone() } else { "" },
+                    false,
+                    "",
+                    p,
+                    .Open { address: link.clone() },
+                )
+            }
+            if c.state is .Running {
+                berth.view.button(mut v, "shell", "terminal", "", false, "", p, .Shell)
+            }
+            if !(c.state is .Stopped) { berth.page.act(mut v, .Restart, c.id, 34.0, p) }
+            berth.page.act(
+                mut v, match c.state { .Paused => .Resume, .Stopped => .Start, _ => .Stop }, c.id,
+                34.0, p,
+            )
+            berth.view.tap(mut v, "close", "x", 34.0, "Close", p.sel, p, .CloseBox)
+        }
+        if s.low() {
+            v.scroll("rest", ui.Box { h: .Fill }) { mut v =>
+                v.col("all", ui.Box {}) { mut v => rest(s, mut v, c, name, wide) }
+            }
+        } else { rest(s, mut v, c, name, wide) }
+    }
+}
+
+priv fn rest(
+    s: berth.app.App,
+    mut v: ui.View<berth.app.Msg>,
+    c: berth.podman.Container,
+    name: str,
+    wide: f32,
+) {
+    let p = s.pal
+    let mine: Option<berth.app.Use> = if s.sites[s.at].use_at(c.id) is .Some(i) {
+        .Some(s.sites[s.at].uses[i].clone())
+    } else {
+        .None
+    }
+    let past: Vec<berth.app.Point> = []
+    let memory: u64 = 0
+    if mine is .Some(m) {
+        past = m.past.clone()
+        memory = m.memory
+    }
+    let known = c.up() && past.len() > 0
+    let last = if known { past[past.len() - 1] } else { berth.app.Point { at: 0 } }
+    v.row("figures", ui.Box {
+        h: berth.view.fixed(p.u(berth.app.FIGURES))
+        gap: p.u(if wide > 520.0 { 34.0 } else { 20.0 })
+        pad: ui.Insets.xy(p.u(22.0), 0.0)
+    }) { mut v =>
+        figure(
+            mut v,
+            "Processor",
+            if known { "${berth.words.tenth(last.cpu.to_f64())} %" } else { "" },
+            p,
+        )
+        figure(
+            mut v, "Memory", if c.up() && memory > 0 { berth.words.memory(memory) } else { "" }, p,
+        )
+        figure(mut v, "Received", if known { berth.words.rate(last.came) } else { "" }, p)
+        figure(mut v, "Sent", if known { berth.words.rate(last.went) } else { "" }, p)
+    }
+    v.row("picks", ui.Box {
+        h: berth.view.fixed(p.u(berth.app.PICKS))
+        align: .Center
+        gap: p.u(2.0)
+        pad: ui.Insets { left: p.u(13.0), right: p.u(16.0), top: 0.0, bottom: 0.0 }
+    }) { mut v =>
+        let graphs: [(berth.app.Graph, str)] = [
+            (.Processor, "Processor"), (.Memory, "Memory"), (.Network, "Network")
+        ]
+        for g in graphs {
+            berth.view.chip(mut v, g.1, g.1, s.graph == g.0, 13.5, p, .ToGraph { g: g.0 })
+        }
+        berth.view.air(mut v, "air")
+        let times: [(i64, str, str)] = [
+            (5, "5 min", "5 m"), (15, "15 min", "15 m"), (60, "1 hour", "1 h")
+        ]
+        for t in times {
+            berth.view.chip(
+                mut v, t.1, if wide > 460.0 { t.1 } else { t.2 }, s.range == t.0, 13.5, p,
+                .Range { m: t.0 },
+            )
+        }
+    }
+    graph(s, mut v, past, wide)
+    v.rect("rule", ui.Box {
+        style: v.style(ui.Style { bg: .Some(p.line) }), h: berth.view.fixed(1.0)
+    })
+    v.row("tabs", ui.Box {
+        h: berth.view.fixed(p.u(44.0))
+        align: .Center
+        gap: p.u(4.0)
+        pad: ui.Insets { left: p.u(13.0), right: p.u(22.0), top: 0.0, bottom: 0.0 }
+    }) { mut v =>
+        berth.view.chip(mut v, "logs", "Logs", s.tab is .Logs, 13.5, p, .ToTab { t: .Logs })
+        berth.view.chip(
+            mut v, "settings", "Settings", s.tab is .Settings, 13.5, p, .ToTab { t: .Settings },
+        )
+        if s.span is .Some(x) && s.tab is .Logs {
+            v.row("span", ui.Box {
+                w: .Hug
+                h: berth.view.fixed(p.u(26.0))
+                align: .Center
+                gap: p.u(6.0)
+                style: v.style(ui.Style {
+                    bg: .Some(p.sel), radius: 6.0, pad: ui.Insets.xy(p.u(9.0), 0.0)
+                })
+            }) { mut v =>
+                v.on_click(berth.app.Msg.EndSpan)
+                berth.view.say(
+                    mut v, "text", "${hour(s, x.0)} to ${hour(s, x.1)}", p, 13.5,
+                    berth.theme.MEDIUM, p.ink,
+                )
+                berth.view.icon(mut v, "end", "x", 12.0, p.soft, p)
+            }
+        }
+        berth.view.air(mut v, "air")
+        if s.tab is .Settings {
+            berth.view.chip(
+                mut v,
+                "secrets",
+                if wide <= 460.0 {
+                    "Secrets"
+                } else if s.revealed.is_empty() {
+                    "Show secrets"
+                } else {
+                    "Hide secrets"
+                },
+                false,
+                13.5,
+                p,
+                .RevealAll,
+            )
+            berth.view.key(mut v, "v", "V", p)
+            v.spacer("gap", berth.view.fixed(p.u(6.0)), berth.view.fixed(0.0))
+        }
+        berth.view.search(mut v, if wide > 460.0 { 170.0 } else { 132.0 }, 30.0, p) { mut v =>
+            if s.tab is .Logs {
+                berth.view.field(mut v, "log-box", "Search logs", s.query, 13.5, p) { move change =>
+                    berth.app.Msg.Query { change }
+                }
+            } else {
+                berth.view.field(
+                    mut v, "detail-box", "Search settings", s.detail_query, 13.5, p,
+                ) { move change =>
+                    berth.app.Msg.Detailing { change }
+                }
+            }
+        }
+    }
+    v.col("under", ui.Box {
+        h: if s.low() { berth.view.fixed(p.u(180.0)) } else { .Fill }
+    }) { mut v =>
+        if s.tab is .Logs {
+            berth.page.lines(s, mut v, [name.clone()], false)
+        } else {
+            settings(s, mut v, c.id)
+        }
+    }
+}
+
+priv fn hour(s: berth.app.App, ms: i64) -> str { berth.words.hour(ms, s.offset, s.range <= 5) }
+
+priv fn value(g: berth.app.Graph, x: berth.app.Point) -> f32 {
+    match g {
+        .Processor => x.cpu
+        .Memory => x.memory.to_f32()
+        .Network => std.num.max(x.came, x.went)
+    }
+}
+
+priv fn written(g: berth.app.Graph, x: f32) -> str {
+    match g {
+        .Processor => if x < 9.95 {
+            "${berth.words.tenth(x.to_f64())}%"
+        } else {
+            "${(x + 0.5).to_u64()}%"
+        }
+        .Memory => berth.words.memory(x.to_u64())
+        .Network => berth.words.rate(x)
+    }
+}
+
+/// A canvas holds so many triangles that a third of the steps fit into one.
+pub const PIECE: u64 = 50
+
+/// One line of the graph between two of its steps, with the ground under it if `under`.
+pub fn curve(
+    mut v: ui.View<berth.app.Msg>, key: str, of: Vec<f32>, from: u64, to: u64, peak: f32, w: f32,
+    h: f32, ink: ui.Color, under: bool,
+) {
+    let step = w / (of.len() - 1).to_f32()
+    v.canvas(key, ui.Size { w, h }) { mut c, _t =>
+        let st = ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND }
+        for i in from..to {
+            // Where berth did not look there is a gap.
+            if of[i] < 0.0 || of[i + 1] < 0.0 { continue }
+            let (x0, x1) = (i.to_f32() * step, (i + 1).to_f32() * step)
+            let a = ui.canvas.Pt.new(x0, h - 1.0 - of[i] / peak * (h - 3.0))
+            let b = ui.canvas.Pt.new(x1, h - 1.0 - of[i + 1] / peak * (h - 3.0))
+            if under {
+                c.tri_solid(a, b, ui.canvas.Pt.new(x1, h), ink.with_alpha(0.17), 0u32)
+                c.tri_solid(
+                    a, ui.canvas.Pt.new(x1, h), ui.canvas.Pt.new(x0, h), ink.with_alpha(0.17), 0u32,
+                )
+            }
+            c.line(a, b, st)
+        }
+    }
+    v.decorative()
+}
+
+/// The graph, on which a stretch of time can be drawn.
+priv fn graph(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, past: Vec<berth.app.Point>, wide: f32,
+) {
+    let p = s.pal
+    let (from, to) = s.reach()
+    let project = s.sites[s.at].project.clone()
+    let colour = p.trace(s.colour(project))
+    let network = s.graph is .Network
+    let first = if network {
+        berth.app.steps(past, from, to, berth.app.STEPS) { x => x.came }
+    } else { let g = s.graph
+        berth.app.steps(past, from, to, berth.app.STEPS) { x => value(g, x) } }
+    let second: Vec<f32> = if network {
+        berth.app.steps(past, from, to, berth.app.STEPS) { x => x.went }
+    } else {
+        []
+    }
+    let least: f32 = match s.graph {
+        .Processor => 10.0
+        .Memory => 32000000.0
+        .Network => 10240.0
+    }
+    let top = least
+    let none = true
+    for x in first {
+        top = std.num.max(top, x)
+        if x >= 0.0 { none = false }
+    }
+    for x in second { top = std.num.max(top, x) }
+    let peak = top * 1.12
+    let (w, h) = (p.u(wide - 44.0), p.u(118.0))
+    v.col("graph", ui.Box {
+        h: berth.view.fixed(p.u(berth.app.GRAPH))
+        gap: p.u(4.0)
+        pad: ui.Insets { left: p.u(22.0), right: p.u(22.0), top: p.u(10.0), bottom: 0.0 }
+    }) { mut v =>
+        v.stack("area", ui.Box { w: berth.view.fixed(w), h: berth.view.fixed(h) }) { mut v =>
+            for i in 0..4u64 {
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(0.0, std.f32.round((h - 1.0) * i.to_f32() / 3.0), w, 1.0)
+                    fill: p.hair
+                })
+            }
+            let n = first.len() - 1
+            let at: u64 = 0
+            while at < n {
+                curve(
+                    mut v, "first $at", first, at, std.num.min(at + PIECE, n), peak, w, h, colour,
+                    true,
+                )
+                at += PIECE
+            }
+            if network { curve(mut v, "second", second, 0, n, peak, w, h, p.faint, false) }
+            v.col("over", ui.Box { h: .Fill }) { mut v =>
+                if s.span is .Some(x) {
+                    let long = (to - from).to_f32()
+                    let (a, b) = (
+                        std.num.clamp((x.0 - from).to_f32() / long, 0.0, 1.0) * w,
+                        std.num.clamp((x.1 - from).to_f32() / long, 0.0, 1.0) * w,
+                    )
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect.new(a, 0.0, std.num.max(b - a, 1.0), h)
+                        fill: p.ink.with_alpha(0.10)
+                    })
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect.new(a, 0.0, 1.0, h), fill: p.ink
+                    })
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect.new(std.num.max(b - 1.0, 0.0), 0.0, 1.0, h), fill: p.ink
+                    })
+                }
+                v.row("top", ui.Box { justify: .End, pad: ui.Insets.all(p.u(2.0)) }) { mut v =>
+                    berth.view.say(
+                        mut v, "peak", written(s.graph, top), p, 11.5, berth.theme.REGULAR, p.faint,
+                    )
+                }
+                if none {
+                    v.row("none", ui.Box {
+                        justify: .Center, pad: ui.Insets.xy(0.0, p.u(24.0))
+                    }) { mut v =>
+                        berth.view.say(
+                            mut v, "text",
+                            "The graph begins when berth looks at a running container", p, 13.5,
+                            berth.theme.REGULAR, p.faint,
+                        )
+                    }
+                }
+            }
+            if s.span is .Some(x) {
+                let high: f32 = 0.0
+                for q in past {
+                    if q.at >= x.0 && q.at <= x.1 { high = std.num.max(high, value(s.graph, q)) }
+                }
+                v.row("said", ui.Box { justify: .Center }) { mut v =>
+                    v.row("card", ui.Box {
+                        w: .Hug
+                        h: berth.view.fixed(p.u(24.0))
+                        align: .Center
+                        style: v.style(ui.Style {
+                            bg: .Some(p.btn), radius: 7.0, pad: ui.Insets.xy(p.u(12.0), 0.0)
+                        })
+                    }) { mut v =>
+                        berth.view.say(
+                            mut v,
+                            "text",
+                            "${hour(s, x.0)} to ${hour(s, x.1)}, peak ${written(s.graph, high)}",
+                            p,
+                            12.5,
+                            berth.theme.MEDIUM,
+                            p.btnt,
+                        )
+                    }
+                }
+            }
+        }
+        v.on_drag { e =>
+            let part: berth.app.Drawn = match e.kind {
+                .Start => .Begun
+                .Move => .Moved
+                _ => .Ended
+            }
+            Option<berth.app.Msg>.Some(.Draw { at: e.ratio_x(), part })
+        }
+        v.row("times", ui.Box { justify: .SpaceBetween }) { mut v =>
+            for i in 0..4i64 {
+                berth.view.say(
+                    mut v, "t$i", if i == 3 { "now" } else { hour(s, from + (to - from) * i / 3) },
+                    p, 12.0, berth.theme.REGULAR, p.faint,
+                )
+            }
+        }
+    }
+}
+
+priv fn settings(s: berth.app.App, mut v: ui.View<berth.app.Msg>, id: str) {
+    let p = s.pal
+    let all: Vec<(str, Vec<(str, str)>)> = []
+    let read = false
+    if s.sites[s.at].details.get_view(id) is .Some(d) {
+        read = true
+        all = s.settings_of(d)
+    }
+    if all.is_empty() {
+        v.row("none", ui.Box { pad: ui.Insets.xy(p.u(22.0), p.u(2.0)) }) { mut v =>
+            berth.view.say(
+                mut v, "text", if read { "Nothing has that" } else { "Reading its settings" }, p,
+                13.5, berth.theme.REGULAR, p.faint,
+            )
+        }
+        return
+    }
+    v.scroll("settings", ui.Box { h: .Fill }) { mut v =>
+        v.col("all", ui.Box {
+            pad: ui.Insets { left: p.u(14.0), right: p.u(14.0), top: 0.0, bottom: p.u(18.0) }
+        }) { mut v =>
+            for part in all {
+                v.row("title ${part.0}", ui.Box {
+                    pad: ui.Insets {
+                        left: p.u(8.0)
+                        right: 0.0
+                        top: p.u(if part.0 == all[0].0 { 2.0 } else { 16.0 })
+                        bottom: p.u(4.0)
+                    }
+                }) { mut v =>
+                    berth.view.say(mut v, "text", part.0, p, 13.5, berth.theme.SEMIBOLD, p.ink)
+                }
+                for k in 0..part.1.len() { setting(s, mut v, part.0, k, part.1[k].0, part.1[k].1) }
+            }
+        }
+    }
+}
+
+priv fn setting(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, part: str, k: u64, name: str, value: str,
+) {
+    let p = s.pal
+    let hidden = s.hides(part, name, value)
+    v.row("$part $k", ui.Box {
+        gap: p.u(12.0)
+        style: v.style(ui.Style {
+            hover_bg: .Some(p.hover()), radius: 6.0, pad: ui.Insets.xy(p.u(8.0), p.u(4.0))
+        })
+    }) { mut v =>
+        v.on_click(berth.app.Msg.Copy { text: value.clone() })
+        v.describe_click_label(name)
+        berth.view.cut(
+            mut v, "name", name, berth.view.fixed(p.u(190.0)), p, 13.5, berth.theme.REGULAR, p.soft,
+        )
+        v.col("value", ui.Box { w: .Fill }) { mut v =>
+            berth.view.say(
+                mut v, "text", if hidden { "••••••••" } else { value.clone() }, p, 12.0,
+                berth.theme.MONO, p.ink,
+            )
+        }
+        if hidden {
+            berth.view.tap(
+                mut v, "see", "eye", 22.0, "Show $name", p.sel, p, .Reveal { name: name.clone() },
+            )
+        }
+    }
+}

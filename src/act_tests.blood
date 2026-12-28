@@ -1,0 +1,103 @@
+/// The order in which containers start and stop, and what goes wrong on the way.
+namespace berth.act_tests
+
+priv struct Pod { id: str, needs: Vec<str>, running: bool = false, exit: i64 = 0 }
+
+/// Answers a run until it is over, as Podman would, and writes down what was asked.
+priv fn goes(
+    what: berth.act.What, mut pods: Vec<Pod>, refuse: str,
+) -> (Vec<str>, Vec<berth.act.Step>) {
+    let r = berth.act.Run.new(1, "", what, [p.id.clone() for p in pods])
+    let (now, did) = (0u64, Vec.new<str>())
+    let steps: Vec<berth.act.Step> = []
+    for _ in 0..500u64 {
+        let calls: Vec<berth.call.Call> = []
+        r.go(now, mut calls, mut steps)
+        if r.over { break }
+        for c in calls {
+            let who: u64 = if c.to is .Job { who, .. } { who } else { 0 }
+            let id = pods[who].id.clone()
+            if !c.path.ends_with("/json") {
+                did.push(
+                    "${if c.how == "DELETE" { "delete" } else { c.path.split("/")[3].clone() }} $id"
+                )
+            }
+            let a = berth.call.Answer { good: true }
+            if !refuse.is_empty() && "${c.path}".contains(refuse) {
+                a = berth.call.refused("Podman said no")
+            } else if c.path.ends_with("/start") {
+                pods[who].running = pods[who].exit == 0
+            } else if c.path.ends_with("/stop") {
+                pods[who].running = false
+            } else if c.path.ends_with("/json") {
+                let needs = std.json.encode(pods[who].needs)
+                a.body = std.bytes.of_str(
+                    "{\"Id\":\"$id\",\"Dependencies\":$needs,\"Config\":{},\"State\":{\"Running\":${pods[who].running},\"ExitCode\":${pods[who].exit}}}"
+                )[..].to_vec()
+            }
+            r.heard(who, a, now, mut steps)
+        }
+        now += 100_000_000
+    }
+    assert r.over
+    (move did, move steps)
+}
+
+priv fn three() -> Vec<Pod> {
+    [
+        Pod { id: "web", needs: ["api"] }, Pod { id: "api", needs: ["db"] },
+        Pod { id: "db", needs: [] }
+    ]
+}
+
+test "those that are needed start first and stop last" {
+    let pods = three()
+    let (did, _) = goes(.Start, mut pods, "")
+    assert did == ["start db", "start api", "start web"]
+    let (did, _) = goes(.Stop, mut pods, "")
+    assert did == ["stop web", "stop api", "stop db"]
+    let (did, _) = goes(.Restart, mut pods, "")
+    assert did == ["stop web", "stop api", "stop db", "start db", "start api", "start web"]
+}
+
+test "a circle comes to an end" {
+    let pods: Vec<Pod> = [Pod { id: "a", needs: ["b"] }, Pod { id: "b", needs: ["a"] }]
+    let (did, _) = goes(.Start, mut pods, "")
+    assert did.len() == 2
+}
+
+test "who needs one that failed is not started" {
+    let pods = three()
+    let (did, steps) = goes(.Start, mut pods, "db/start")
+    assert did == ["start db"]
+    let said: Vec<str> = []
+    for x in steps { if x is .Failed { id, why } { said.push("$id: $why") } }
+    assert said == ["db: Podman said no", "api: ", "web: "]
+}
+
+test "one that ends at once with an error has failed" {
+    let pods: Vec<Pod> = [Pod { id: "a", needs: [], exit: 3 }]
+    let (_, steps) = goes(.Start, mut pods, "")
+    let why = ""
+    for x in steps { if x is .Failed { why: w, .. } { why = w.clone() } }
+    assert why == "it ended at once with error 3"
+}
+
+test "deleting stops first" {
+    let pods = three()
+    let (did, _) = goes(.Delete, mut pods, "")
+    assert did[0] == "stop web" && did.contains("delete web") && did[did.len() - 1] == "delete db"
+}
+
+test "podman's words are put plainly" {
+    let long = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert berth.act.plainly(
+        "cannot remove container $long as it is"
+    ) == "cannot remove container aaaaaaaaaaaa as it is"
+    assert berth.act.plainly(
+        "rootlessport listen tcp 127.0.0.1:8080: bind: address already in use"
+    ) == "port 8080 is taken by another program"
+    let many = ""
+    for _ in 0..500u64 { many.push("ē ") }
+    assert berth.words.letters(berth.act.plainly(many)) <= 220
+}

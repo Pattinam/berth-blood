@@ -1,0 +1,375 @@
+/// The pages of the disk: images and volumes, what they take, and which of them can go.
+namespace berth.disk
+
+pub fn page(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let .Store { kind } = s.page else { return }
+    let p = s.pal
+    let images = kind is .Images
+    let word = if images { "images" } else { "volumes" }
+    let panel = v.style(ui.Style { bg: .Some(p.panel), radius: 12.0, clip_children: true })
+    v.col("shelf-place", ui.Box {
+        h: .Fill, pad: ui.Insets { left: p.u(20.0), right: p.u(20.0), top: 0.0, bottom: p.u(20.0) }
+    }) { mut v =>
+        let site = s.at
+        if !(s.sites[site].stores.read is .Known) {
+            let why = if s.sites[site].stores.read is .Failed { why } {
+                why.clone()
+            } else if s.sites[site].feed.link is .Lost { why } {
+                why.clone()
+            } else {
+                ""
+            }
+            v.col("shelf", ui.Box {
+                h: .Fill, style: panel, align: .Center, justify: .Center, gap: p.u(6.0)
+            }) { mut v =>
+                if why.is_empty() {
+                    berth.view.say(
+                        mut v, "reading", "Reading the $word", p, 13.5, berth.theme.REGULAR, p.soft,
+                    )
+                } else {
+                    berth.view.say(
+                        mut v, "title", "The $word could not be read", p, 17.0,
+                        berth.theme.SEMIBOLD, p.ink,
+                    )
+                    berth.view.say(mut v, "why", why, p, 13.5, berth.theme.REGULAR, p.soft)
+                }
+            }
+            return
+        }
+        let rows = s.shelf()
+        v.col("shelf", ui.Box { h: .Fill, style: panel }) { mut v =>
+            head(s, mut v, kind, rows)
+            bar(s, mut v, kind, rows)
+            let wide = s.w / p.k - 40.0 > 1060.0
+            v.row("columns", ui.Box {
+                h: berth.view.fixed(p.u(28.0)), align: .Center, pad: ui.Insets.xy(p.u(22.0), 0.0)
+            }) { mut v =>
+                v.spacer("sign", berth.view.fixed(p.u(34.0)), berth.view.fixed(0.0))
+                name(mut v, if images { "Image" } else { "Volume" }, 0.0, p)
+                name(mut v, "Project", 200.0, p)
+                name(mut v, "Size", 100.0, p)
+                if images { name(mut v, "Frees", 100.0, p) }
+                name(mut v, "Made", 130.0, p)
+                if wide { v.spacer("note", berth.view.fixed(p.u(210.0)), berth.view.fixed(0.0)) }
+            }
+            if rows.is_empty() {
+                v.row("none", ui.Box {
+                    h: .Fill
+                    pad: ui.Insets { left: p.u(56.0), right: 0.0, top: p.u(10.0), bottom: 0.0 }
+                }) { mut v =>
+                    berth.view.say(
+                        mut v,
+                        "text",
+                        if s.shelf_query.value.is_empty() {
+                            "There is nothing"
+                        } else {
+                            "Nothing has that name"
+                        },
+                        p,
+                        13.5,
+                        berth.theme.REGULAR,
+                        p.faint,
+                    )
+                }
+            } else {
+                let high = p.u(berth.app.SHELF_ROW)
+                let at = berth.app.rows_at([high for _ in rows], s.shelf_top, s.shelf_high())
+                berth.view.rows(mut v, "rows", .Shelf, .Fill, at) { mut v, i =>
+                    row(s, mut v, i, rows[i], images, wide)
+                }
+            }
+            if !s.picked.is_empty() || !s.busy.is_empty() { foot(s, mut v, kind) }
+        }
+    }
+}
+
+priv fn name(mut v: ui.View<berth.app.Msg>, text: str, wide: f32, p: berth.theme.Palette) {
+    berth.view.cut(
+        mut v, text, text, if wide > 0.0 { berth.view.fixed(p.u(wide)) } else { .Fill }, p, 12.5,
+        berth.theme.REGULAR, p.faint,
+    )
+}
+
+priv fn head(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, kind: berth.app.Kind, rows: Vec<berth.app.Row>,
+) {
+    let p = s.pal
+    let images = kind is .Images
+    let n = rows.len()
+    let word = if images {
+        if n == 1 { "image" } else { "images" }
+    } else if n == 1 {
+        "volume"
+    } else {
+        "volumes"
+    }
+    let sum: u64 = 0
+    let nameless = false
+    for r in rows {
+        if r.size > 0 { sum += r.size.to_u64() }
+        if images && r.nameless && r.place is .Nobodys && !s.picked.contains(r.id) {
+            nameless = true
+        }
+    }
+    // What images share is on the disk once.
+    let known = false
+    if s.sites[s.at].stores.disk is .Some(d) {
+        known = true
+        if images && s.shelf_query.value.is_empty() { sum = d.images }
+    }
+    v.row("head", ui.Box {
+        h: berth.view.fixed(p.u(78.0))
+        align: .Center
+        gap: p.u(10.0)
+        pad: ui.Insets { left: p.u(22.0), right: p.u(22.0), top: p.u(4.0), bottom: 0.0 }
+    }) { mut v =>
+        v.col("names", ui.Box { w: .Fill }) { mut v =>
+            berth.view.cut(
+                mut v,
+                "title",
+                if known { "${berth.words.memory(sum)} in $n $word" } else { "$n $word" },
+                .Fill,
+                p,
+                26.0,
+                berth.theme.BOLD,
+                p.ink,
+            )
+            berth.view.cut(
+                mut v,
+                "about",
+                if images {
+                    "What containers are made from. Layers that images share are counted once."
+                } else {
+                    "Volumes keep a project's data, databases included, after its containers are gone."
+                },
+                .Fill,
+                p,
+                13.5,
+                berth.theme.REGULAR,
+                p.soft,
+            )
+        }
+        if nameless {
+            berth.view.button(
+                mut v, "nameless", "", "Choose all without a name", false, "", p, .PickNameless,
+            )
+        }
+        berth.view.search(mut v, 210.0, 34.0, p) { mut v =>
+            berth.view.field(
+                mut v, "shelf-box", if images { "Search images" } else { "Search volumes" },
+                s.shelf_query, 13.5, p,
+            ) { move change =>
+                berth.app.Msg.Shelfing { change }
+            }
+        }
+    }
+}
+
+/// What the disk is taken by. Of images only what is their own; what several of them share is a
+/// part of its own. So the parts together are what is on the disk.
+priv fn bar(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, kind: berth.app.Kind, rows: Vec<berth.app.Row>,
+) {
+    let p = s.pal
+    let parts: Vec<(str, u64, ui.Color)> = []
+    let own: u64 = 0
+    let places: [(berth.app.Place, str, f32)] = [
+        (.InUse, "In use", 1.0), (.Stopped, "Stopped projects", 0.62), (.Nobodys, "Not used", 0.34)
+    ]
+    for x in places {
+        let some = [r.clone() for r in rows if r.place == x.0]
+        if some.is_empty() { continue }
+        let much = berth.app.worth(kind, some)
+        own += much
+        parts.push((x.1.clone(), much, berth.theme.mix(p.ink, p.panel, x.2)))
+    }
+    let known = false
+    if s.sites[s.at].stores.disk is .Some(d) {
+        known = true
+        if kind is .Images && s.shelf_query.value.is_empty() && d.images > own {
+            parts.push(("Shared by several", d.images - own, berth.theme.mix(p.ink, p.panel, 0.16)))
+        }
+    }
+    let all: u64 = 0
+    for x in parts { all += x.1 }
+    let room = s.w / p.k - 40.0 - 44.0
+    let least: f32 = 118.0
+    // Each has room for its words; the rest goes by how much it is.
+    let free = std.num.max(room - (least + 2.0) * parts.len().to_f32(), 0.0)
+    v.row("bar", ui.Box {
+        h: berth.view.fixed(p.u(80.0)), gap: 2.0, pad: ui.Insets.xy(p.u(22.0), 0.0)
+    }) { mut v =>
+        for x in parts {
+            let share = if known && all > 0 {
+                x.1.to_f32() / all.to_f32()
+            } else {
+                1.0 / parts.len().to_f32()
+            }
+            v.col(x.0, ui.Box { w: berth.view.fixed(p.u(least + free * share)) }) { mut v =>
+                v.rect("part", ui.Box {
+                    h: berth.view.fixed(p.u(26.0))
+                    style: v.style(ui.Style { bg: .Some(x.2), radius: 4.0 })
+                })
+                v.spacer("gap", berth.view.fixed(0.0), berth.view.fixed(p.u(5.0)))
+                berth.view.say(
+                    mut v, "much", if known { berth.words.memory(x.1) } else { "…" }, p, 13.5,
+                    berth.theme.SEMIBOLD, p.ink,
+                )
+                berth.view.say(mut v, "name", x.0, p, 12.5, berth.theme.REGULAR, p.soft)
+            }
+        }
+    }
+}
+
+priv fn much(bytes: i64) -> str { if bytes < 0 { "…" } else { berth.words.memory(bytes.to_u64()) } }
+
+priv fn row(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, i: u64, r: berth.app.Row, images: bool,
+    wide: bool,
+) {
+    let p = s.pal
+    let on = s.picked.contains(r.id)
+    let at = s.shelf_at == i
+    let (note, warn) = if r.place is .InUse {
+        ("in use now", false)
+    } else if r.place is .Stopped {
+        ("kept for its containers", false)
+    } else if r.mind {
+        ("may hold a database", true)
+    } else {
+        ("", false)
+    }
+    let ground: Option<ui.Color> = if on {
+        .Some(p.sel)
+    } else if at {
+        .Some(p.hover())
+    } else {
+        .None
+    }
+    v.row_ix(i, ui.Box {
+        h: berth.view.fixed(p.u(berth.app.SHELF_ROW))
+        align: .Center
+        style: v.style(ui.Style {
+            bg: ground
+            hover_bg: if on || at { ground } else { .Some(p.hover()) }
+            pad: ui.Insets.xy(p.u(22.0), 0.0)
+        })
+    }) { mut v =>
+        v.on_click(berth.app.Msg.PickAt { i })
+        v.describe_click_label("${r.name}, ${much(r.size)}, $note")
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 4000.0, 1.0), fill: p.hair })
+        v.row("sign", ui.Box { w: berth.view.fixed(p.u(34.0)), align: .Center }) { mut v =>
+            if !(r.place is .Nobodys) {
+                berth.view.icon(mut v, "lock", "lock", 15.0, p.faint, p)
+            } else {
+                v.row("box", ui.Box {
+                    w: berth.view.fixed(p.u(17.0))
+                    h: berth.view.fixed(p.u(17.0))
+                    align: .Center
+                    justify: .Center
+                    style: v.style(ui.Style {
+                        bg: if on { .Some(p.btn) } else { .None }
+                        border_w: 1.0
+                        border: .Some(if on { p.btn } else { p.ghost })
+                        radius: 5.0
+                    })
+                }) { mut v =>
+                    if on { berth.view.icon(mut v, "check", "check", 13.0, p.btnt, p) }
+                }
+            }
+        }
+        v.row("name", ui.Box {
+            w: .Fill
+            align: .Center
+            gap: p.u(9.0)
+            pad: ui.Insets { left: 0.0, right: p.u(14.0), top: 0.0, bottom: 0.0 }
+        }) { mut v =>
+            if r.nameless {
+                berth.view.say(mut v, "name", r.name, p, 13.5, berth.theme.REGULAR, p.soft)
+                berth.view.say(mut v, "none", "no name", p, 12.5, berth.theme.REGULAR, p.faint)
+            } else {
+                berth.view.cut(mut v, "name", r.name, .Fill, p, 13.5, berth.theme.SEMIBOLD, p.ink)
+            }
+        }
+        berth.view.cut(
+            mut v, "whose", if r.whose.is_empty() { "none" } else { r.whose.clone() },
+            berth.view.fixed(p.u(200.0)), p, 13.5, berth.theme.REGULAR, p.soft,
+        )
+        berth.view.cut(
+            mut v, "size", much(r.size), berth.view.fixed(p.u(100.0)), p, 13.5, berth.theme.MEDIUM,
+            p.ink,
+        )
+        if images {
+            berth.view.cut(
+                mut v, "frees", much(r.frees), berth.view.fixed(p.u(100.0)), p, 13.5,
+                berth.theme.REGULAR, p.soft,
+            )
+        }
+        berth.view.cut(
+            mut v, "made", if r.made > 0 { berth.words.ago(s.now - r.made) } else { "" },
+            berth.view.fixed(p.u(130.0)), p, 13.5, berth.theme.REGULAR, p.soft,
+        )
+        if wide {
+            berth.view.cut(
+                mut v, "note", note, berth.view.fixed(p.u(210.0)), p, 13.5, berth.theme.REGULAR,
+                if warn { p.warn } else { p.faint },
+            )
+        }
+    }
+}
+
+/// What can be done with what was chosen, or what is being done to it.
+priv fn foot(s: berth.app.App, mut v: ui.View<berth.app.Msg>, kind: berth.app.Kind) {
+    let p = s.pal
+    let images = kind is .Images
+    v.rect("rule", ui.Box {
+        style: v.style(ui.Style { bg: .Some(p.line) }), h: berth.view.fixed(1.0)
+    })
+    v.row("foot", ui.Box {
+        h: berth.view.fixed(p.u(63.0))
+        align: .Center
+        gap: p.u(8.0)
+        style: v.style(ui.Style { bg: .Some(p.raise), pad: ui.Insets.xy(p.u(22.0), 0.0) })
+    }) { mut v =>
+        if !s.busy.is_empty() {
+            berth.view.say(mut v, "busy", s.busy, p, 13.5, berth.theme.SEMIBOLD, p.ink)
+            return
+        }
+        let chosen = s.picked_rows()
+        let n = chosen.len()
+        let size = berth.words.memory(berth.app.worth(kind, chosen))
+        let data: u64 = 0
+        for r in chosen { if r.mind { data += 1 } }
+        let one = "$n ${if images { "image" } else { "volume" }}${if n == 1 { "" } else { "s" }} chosen"
+        // Two that share a layer free it only together.
+        let more = if images {
+            "Frees at least $size"
+        } else if n == 1 && data == 0 {
+            "It does not look like a database. This can't be undone."
+        } else if n == 1 {
+            "It may hold a database. This can't be undone."
+        } else if data == 0 {
+            "None of them looks like a database. This can't be undone."
+        } else if data == 1 {
+            "One of them may hold a database. This can't be undone."
+        } else {
+            "$data of them may hold a database. This can't be undone."
+        }
+        v.col("words", ui.Box { w: .Fill }) { mut v =>
+            berth.view.say(
+                mut v, "title", if images { one.clone() } else { "$one, $size" }, p, 15.0,
+                berth.theme.SEMIBOLD, p.ink,
+            )
+            berth.view.cut(
+                mut v, "more", more, .Fill, p, 13.5, berth.theme.REGULAR,
+                if data > 0 { p.warn } else { p.soft },
+            )
+        }
+        if !images {
+            berth.view.button(
+                mut v, "copy", "save", "Save a copy first", false, "C", p, .CopyPicked,
+            )
+        }
+        berth.view.button(mut v, "delete", "trash", "Delete $n", true, "", p, .Delete)
+    }
+}

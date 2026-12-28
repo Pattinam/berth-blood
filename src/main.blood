@@ -24,7 +24,10 @@ pub fn main() -> u8 {
         if s.prefs.mode is .System { s.night = berth.outside.night() }
         s.dress()
         berth.outside.clock(mut s)
-        if demo { berth.demo.start(mut s, 45) }
+        if demo {
+            s.world.pace = 100
+            berth.demo.start(mut s, 45)
+        } else { s.terminals = berth.away.terminals() }
         if times {
             std.sys.Stdio.eprintln("ready to draw after ${(std.sys.Clock.now() - begun) / 1000} µs")
         }
@@ -55,6 +58,9 @@ pub fn run(
         r.font(berth.theme.REGULAR + i.to_u8(), "$fonts/${berth.theme.FILES[i]}")
     }
     let drawn: u64 = 0
+    s.own.begun = begun
+    let laid: u64 = 0
+    let ready = false
     while r.next(mut s, |s, mut sh| {
         sh.window_with(.Main, "berth", ui.app.WindowSpec {
             kind: .Standard {
@@ -69,8 +75,35 @@ pub fn run(
         for raw in berth.outside.wires(s) { sh.fd(raw, .Ready) }
         sh.every("look", std.time.millis(berth.outside.pause(s)), .Ready)
         if s.still { sh.every("demo", std.time.millis(2000), .Demo) }
-    }, |_w, s, mut v| berth.view.draw(s, mut v), |mut s, move m, mut cmds| s.on(move m, mut cmds)) {
+    }, |_w, s, mut v| {
+        let from = std.sys.Clock.now()
+        berth.view.draw(s, mut v)
+        laid += (std.sys.Clock.now() - from) / 1000
+    }, |mut s, move m, mut cmds| {
+        // Only what somebody does; the time and the sockets wait for nothing.
+        if !(m is .Ready | .Demo | .Size { .. }) && s.pressed == 0 {
+            s.pressed = std.sys.Clock.now()
+        }
+        s.on(move m, mut cmds)
+    }) {
         drawn += 1
+        let now = std.sys.Clock.now()
+        // A turn lays out what a key has changed, but hands the picture over only as the next one
+        // begins. So that one is not let wait, and the time is taken after it.
+        if s.pressed > 0 && ready {
+            if s.pressed < now { s.own.answered((now - s.pressed) / 1000) }
+            s.pressed = 0
+            ready = false
+        }
+        if s.pressed > 0 {
+            ready = laid > 0
+            r.wake_now()
+        }
+        if laid > 0 {
+            if s.own.first == 0 { s.own.first = (now - begun) / 1000 }
+            s.own.drew(laid)
+            laid = 0
+        }
         if times && drawn == 2 {
             std.sys.Stdio.eprintln("first picture after ${(std.sys.Clock.now() - begun) / 1000} µs")
         }

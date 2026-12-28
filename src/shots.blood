@@ -1,5 +1,5 @@
 /// The demo with one thing open, for pictures: `tools/blood-local.sh shots`, then
-/// `blood/berth-shots finder|settings|figures|computers|keys|about|dark|attic|boxes|compact`.
+/// `blood/berth-shots finder|settings|figures|usage|computers|keys|about|dark|attic|boxes|compact`.
 namespace berth.shots
 
 pub fn main() {
@@ -14,6 +14,7 @@ pub fn main() {
                 "settings" => s.on(.Section { s: .Appearance }, mut cmds)
                 "figures" => s.on(.Section { s: .Reading }, mut cmds)
                 "computers" => s.on(.Section { s: .Computers }, mut cmds)
+                "usage" => s.on(.Section { s: .Usage }, mut cmds)
                 "keys" => s.on(.Section { s: .Keys }, mut cmds)
                 "about" => s.on(.Section { s: .About }, mut cmds)
                 "dark" => s.on(.Set { to: .Mode { v: .Dark } }, mut cmds)

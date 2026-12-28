@@ -4,23 +4,26 @@
 /// the finder; Copyright 2026 Piwqust, Apache-2.0.
 namespace berth.sheet
 
-/// The dim layer, and a card on it that is `t` of the way there.
+/// The dim layer, and a card on it that is `t` of the way there. On its way out (`live` is false)
+/// it only fades: keys and presses already go to what is under it.
 priv fn over(
-    mut v: ui.View<berth.app.Msg>, key: str, p: berth.theme.Palette, t: f32, top: f32,
+    mut v: ui.View<berth.app.Msg>, key: str, live: bool, p: berth.theme.Palette, t: f32, top: f32,
     card: |mut ui.View<berth.app.Msg>| -> (),
 ) {
     v.stack(key, ui.Box {
         h: .Fill
         style: v.style(ui.Style {
-            overlay: true, blocks_input: true, bg: .Some(p.smoke.scale_alpha(t))
+            overlay: true, blocks_input: live, bg: .Some(p.smoke.scale_alpha(t))
         })
     }) { mut v =>
-        berth.view.everywhere(mut v)
-        v.rect("smoke", ui.Box {
-            h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) })
-        })
-        v.on_click(berth.app.Msg.Back)
-        v.decorative()
+        if live {
+            berth.view.everywhere(mut v)
+            v.rect("smoke", ui.Box {
+                h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+            })
+            v.on_click(berth.app.Msg.Back)
+            v.decorative()
+        }
         v.col("place", ui.Box { h: .Fill, align: .Center }) { mut v =>
             if top > 0.0 {
                 v.spacer("top", berth.view.fixed(0.0), berth.view.fixed(top))
@@ -33,12 +36,13 @@ priv fn over(
     }
 }
 
-priv fn card_style(p: berth.theme.Palette, ground: ui.Color, t: f32) -> ui.Style {
+priv fn card_style(p: berth.theme.Palette, ground: ui.Color, t: f32, live: bool) -> ui.Style {
     ui.Style {
-        overlay: true, blocks_input: true, clip_children: true
+        overlay: true, blocks_input: live, clip_children: true
         bg: .Some(ground), border_w: 1.0, border: .Some(p.line), radius: 14.0
         shadow_blur: 36.0, shadow_dy: 14.0, shadow_alpha: if p.dark { 0.5 } else { 0.22 }
-        opacity: berth.view.lead(t)
+        // What is wholly unseen can not have the cursor, and the box in it wants that at once.
+        opacity: std.num.max(berth.view.lead(t), 0.02)
     }
 }
 
@@ -46,12 +50,12 @@ priv fn card_style(p: berth.theme.Palette, ground: ui.Color, t: f32) -> ui.Style
 
 pub fn finder(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
     let p = s.pal
-    over(mut v, "finder", p, t, p.u(84.0) - 8.0 * (1.0 - t)) { mut v =>
+    over(mut v, "finder", s.finder, p, t, p.u(84.0) - 8.0 * (1.0 - t)) { mut v =>
         // On its way out only the smoke is left to lift: the answer is already on screen.
         if !s.finder { return }
         let wide = std.num.min(p.u(600.0), v.vp().w * 0.92)
         v.col("card", ui.Box {
-            w: berth.view.fixed(wide), h: .Hug, style: v.style(card_style(p, p.raise, t))
+            w: berth.view.fixed(wide), h: .Hug, style: v.style(card_style(p, p.raise, t, true))
         }) { mut v =>
             v.key(.Down, ui.Mods {}, berth.app.Msg.Down)
             v.key(.Up, ui.Mods {}, berth.app.Msg.Up)
@@ -69,9 +73,7 @@ pub fn finder(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
                 pad: ui.Insets.xy(p.u(18.0), 0.0)
             }) { mut v =>
                 berth.view.icon(mut v, "sign", "search", 20.0, p.soft, p)
-                berth.view.field(
-                    mut v, "find-box", "A project, a container or a command", s.find, 17.0, p,
-                ) { move change =>
+                berth.view.field(mut v, "find-box", s.find_hint, s.find, 17.0, p) { move change =>
                     berth.app.Msg.Finding { change }
                 }
                 v.on_key(.Enter, ui.Mods {}, berth.app.Msg.FindGo)
@@ -152,34 +154,283 @@ pub fn finder(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
     }
 }
 
-// ---- the settings -------------------------------------------------------------------------------
+// ---- questions and notices ----------------------------------------------------------------------
 
-/// The keys as the settings list them.
-priv const KEYS: [(str, str, str); 12] = [
-    ("Move up and down", "J", "K"), ("Projects, containers", "H", "L"),
-    ("First, last", "G G", "Shift G"),
-    ("Only this container's logs, or all", "Enter", ""), ("Search the logs", "/", ""),
-    ("Read long lines sideways", "Shift H", "Shift L"),
-    ("Open the address", "O", ""), ("Next computer", "M", ""),
-    ("Find anything, or run a command", "Ctrl P", ""),
-    ("Settings", "Ctrl ,", ""), ("Close what is open", "Esc", ""), ("Quit", "Ctrl Q", ""),
-]
-
-priv fn heading(mut v: ui.View<berth.app.Msg>, text: str, p: berth.theme.Palette) {
-    v.row(text, ui.Box {
-        pad: ui.Insets { left: 0.0, right: 0.0, top: p.u(22.0), bottom: p.u(9.0) }
-    }) { mut v =>
-        berth.view.say(mut v, "text", text, p, 15.0, berth.theme.SEMIBOLD, p.ink)
+/// Before something is done that can not be undone. Enter does nothing: it is pressed too easily.
+pub fn question(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
+    let p = s.pal
+    over(mut v, "ask", s.ask is .Some(_), p, t, 0.0) { mut v =>
+        let .Some(a) = s.ask else { return }
+        v.col("card", ui.Box {
+            w: berth.view.fixed(std.num.min(p.u(460.0), v.vp().w * 0.92))
+            gap: p.u(8.0)
+            pad: ui.Insets.all(p.u(22.0))
+            style: v.style(card_style(p, p.raise, t, true))
+        }) { mut v =>
+            v.key(.Char { ch: 'y' }, ui.Mods {}, berth.app.Msg.Yes)
+            v.key(.Char { ch: 'n' }, ui.Mods {}, berth.app.Msg.No)
+            berth.view.say(mut v, "title", a.title, p, 18.0, berth.theme.BOLD, p.ink)
+            berth.view.say(mut v, "more", a.more, p, 13.5, berth.theme.REGULAR, p.soft)
+            if !a.mind.is_empty() {
+                berth.view.say(mut v, "mind", a.mind, p, 13.5, berth.theme.MEDIUM, p.warn)
+            }
+            v.row("buttons", ui.Box {
+                justify: .End
+                gap: p.u(8.0)
+                pad: ui.Insets { left: 0.0, right: 0.0, top: p.u(10.0), bottom: 0.0 }
+            }) { mut v =>
+                berth.view.button(mut v, "no", "", "Cancel", false, "N", p, .No)
+                berth.view.button(mut v, "yes", a.icon, a.yes, true, "Y", p, .Yes)
+            }
+        }
     }
 }
 
-priv fn card(
-    mut v: ui.View<berth.app.Msg>,
-    key: str,
-    p: berth.theme.Palette,
-    body: |mut ui.View<berth.app.Msg>| -> (),
+/// Said at the lower edge for a while.
+pub fn notice(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    let .Some(n) = s.notice else { return }
+    // The page of the disk has its own buttons at the lower edge while something is chosen.
+    let above = !(s.page is .Projects) && (!s.picked.is_empty() || !s.busy.is_empty())
+    v.col("notice", ui.Box {
+        h: .Fill
+        align: .Center
+        justify: .End
+        pad: ui.Insets {
+            left: p.u(20.0)
+            right: p.u(20.0)
+            top: 0.0
+            bottom: p.u(if above { 100.0 } else { 32.0 })
+        }
+        style: v.style(ui.Style { overlay: true, blocks_input: false })
+    }) { mut v =>
+        let look = ui.Style {
+            overlay: true
+            bg: .Some(p.raise)
+            border_w: 1.0
+            border: .Some(p.line)
+            radius: 11.0
+            shadow_blur: 36.0
+            shadow_dy: 14.0
+            shadow_alpha: if p.dark { 0.5 } else { 0.22 }
+            pad: ui.Insets { left: p.u(16.0), right: p.u(8.0), top: p.u(8.0), bottom: p.u(8.0) }
+        }
+        v.row("card", ui.Box {
+            w: .Hug, max_w: p.u(720.0), align: .Center, gap: p.u(12.0), style: v.style(look)
+        }) { mut v =>
+            berth.view.icon(
+                mut v, "sign", if n.trouble { "circle-alert" } else { "check" }, 18.0,
+                if n.trouble { p.warn } else { p.ok }, p,
+            )
+            v.col("words", ui.Box {
+                w: .Hug, max_w: p.u(480.0), pad: ui.Insets.xy(0.0, p.u(4.0))
+            }) { mut v =>
+                berth.view.say(mut v, "text", n.text, p, 13.5, berth.theme.SEMIBOLD, p.ink)
+                if !n.more.is_empty() {
+                    berth.view.say(mut v, "more", n.more, p, 12.5, berth.theme.REGULAR, p.soft)
+                }
+            }
+            if !n.offer.is_empty() {
+                v.row("offer", ui.Box {
+                    w: .Hug
+                    h: berth.view.fixed(p.u(28.0))
+                    align: .Center
+                    gap: p.u(8.0)
+                    style: v.style(ui.Style {
+                        hover_bg: .Some(p.sel), radius: 7.0, pad: ui.Insets.xy(p.u(10.0), 0.0)
+                    })
+                }) { mut v =>
+                    v.on_click(berth.app.Msg.TakeOffer)
+                    berth.view.say(mut v, "text", n.offer, p, 13.5, berth.theme.SEMIBOLD, p.ink)
+                    berth.view.key(mut v, "key", "U", p)
+                }
+            }
+            berth.view.tap(mut v, "close", "x", 28.0, "Close", p.sel, p, .CloseNotice)
+        }
+    }
+}
+
+// ---- the settings -------------------------------------------------------------------------------
+
+/// A setting: its name, what it does, and other words by which it is found.
+priv const MODE: (str, str, str) = ("Light or dark", "", "theme mode colours match the system")
+priv const DARK: (str, str, str) = ("When dark", "", "theme colours")
+priv const LIGHT: (str, str, str) = ("When light", "", "theme colours")
+priv const TEXT: (str, str, str) = (
+    "Text size", "Everything grows with it. Ctrl + and Ctrl -", "zoom font scale larger smaller",
+)
+priv const ROWS: (str, str, str) = (
+    "Rows", "By their number: compact from eight containers on", "roomy density height",
+)
+priv const TRAY: (str, str, str) = (
+    "Stay in the tray when",
+    "The links stay up, and berth is back at once. Ctrl Q ends it",
+    "tray icon background minimize minimise close quit hide window",
+)
+priv const MOVES: (str, str, str) = (
+    "Movement", "Boxes come down, choices fade. Never longer than 0.2 seconds", "animation motion",
+)
+priv const EVERY: (str, str, str) = (
+    "Look every", "Only at the computer on screen", "seconds refresh interval processor memory",
+)
+priv const UNIT: (str, str, str) = (
+    "One box on the deck is",
+    "To fit: 32 MB, or more when there is much to show",
+    "unit size memory",
+)
+priv const LINES: (str, str, str) = (
+    "Earlier lines of each log", "New ones always come by themselves", "logs history",
+)
+priv const EMPTY: (str, str, str) = (
+    "Projects with nothing in them",
+    "Pods that were made and never filled",
+    "empty nothing created yet",
+)
+priv const SHELLS: (str, str, str) = (
+    "Shells open in", "A terminal on this computer", "terminal console",
+)
+priv const NOW: (str, str, str) = (
+    "Now",
+    "",
+    "usage performance stats cpu processor ram memory gpu graphics card latency key picture",
+)
+priv const SLOWEST: (str, str, str) = (
+    "Slowest answer to a key or a click",
+    "From the key until its picture is handed over",
+    "latency response input delay ms",
+)
+priv const DRAWING: (str, str, str) = (
+    "Laying out one picture",
+    "Half of them take less. None is drawn when nothing changes",
+    "latency frame fps render drawing",
+)
+priv const FIRST: (str, str, str) = (
+    "First picture", "After the start of the program", "startup launch time",
+)
+priv const MEMORY: (str, str, str) = (
+    "Memory", "Shared: libraries that other programs use as well", "ram rss resident private",
+)
+priv const SPENT: (str, str, str) = (
+    "Processor time", "All that berth has used since it was started", "cpu uptime",
+)
+priv const CARD: (str, str, str) = ("Graphics card", "It draws the window", "gpu driver vulkan")
+priv const SSH: (str, str, str) = (
+    "SSH programs",
+    "Berth starts them for the other computers. They are not in the figures above",
+    "tunnel children",
+)
+priv const HANDLES: (str, str, str) = ("Threads and open files", "", "handles descriptors")
+priv const ADD: (str, str, str) = ("", "", "computers add a computer ssh host machine")
+
+/// The keys as the settings list them.
+priv const KEYS: [(str, str, str); 28] = [
+    ("Move up and down", "J", "K"), ("Projects, containers", "H", "L"),
+    ("First, last", "G G", "Shift G"),
+    ("Start or stop what is chosen", "S", ""), ("Restart it", "R", ""),
+    ("Pause it, or let it go on", "P", ""),
+    ("Delete it, after a question", "D", ""), ("Everything that can be done with it", ".", ""),
+    ("Undo, while berth offers it", "U", ""),
+    ("Open the container", "Enter", ""), ("Its logs, its settings", "Tab", ""),
+    ("Show what is secret in its settings", "V", ""),
+    ("An earlier or later stretch of its graph", "[", "]"), ("Shell in the container", "T", ""),
+    ("Folder of the project", "F", ""),
+    ("Open the address", "O", ""), ("Search what is on screen", "/", "Ctrl F"),
+    ("Projects, images, volumes", "1 2", "3"),
+    ("Choose an image or a volume", "Space", ""), ("Save copies of the chosen volumes", "C", ""),
+    ("Next computer", "M", ""),
+    ("Find anything, or run a command", "Ctrl P", ""),
+    ("Larger or smaller text", "Ctrl +", "Ctrl -"), ("Text of the usual size", "Ctrl 0", ""),
+    ("Settings", "Ctrl ,", ""), ("Close what is open", "Esc", ""),
+    ("Close the window", "Ctrl W", ""), ("Quit", "Ctrl Q", ""),
+]
+
+priv const ABOUT: [(str, str, str); 3] = [
+    ("berth", "Version ${berth.VERSION}, in Blood.", ""),
+    (
+        "Licence",
+        "Apache License, version 2.0. It comes without any warranty.",
+        "",
+    ),
+    (
+        "Thanks",
+        "To BoltTorrent by Piwqust (Apache), for its movement, themes and settings; to Blood and its ui package; to the with icons set (MIT); and to Archivo and Commit Mono (Open Font License).",
+        "",
+    ),
+]
+
+priv fn key_row(x: (str, str, str)) -> (str, str, str) { (x.0.clone(), "", "keys ${x.1} ${x.2}") }
+priv fn computer_row(name: str) -> (str, str, str) {
+    (name.clone(), "", "computers machine connect at the start remove")
+}
+priv fn ping_row(s: berth.app.App, i: u64) -> (str, str, str) {
+    (
+        "Podman on ${s.sites[i].name()}",
+        if s.sites[i].here() {
+            "How long it takes for a short answer"
+        } else {
+            "The same, through SSH"
+        },
+        "latency ping answer ssh network",
+    )
+}
+
+/// Every word that was typed is in it, in any order.
+pub fn has(words: str, typed: str) -> bool {
+    for w in typed.split(" ") { if !w.is_empty() && !words.contains(w) { return false } }
+    true
+}
+
+priv fn typed(s: berth.app.App) -> str { s.settings_query.value.trim().lower() }
+priv fn shown(s: berth.app.App, x: (str, str, str)) -> bool {
+    has("${x.0} ${x.1} ${x.2}".lower(), typed(s))
+}
+
+/// How many settings and keys have what was typed.
+pub fn hits(s: berth.app.App) -> u64 {
+    let n: u64 = 0
+    for x in [
+        MODE, DARK, LIGHT, TEXT, ROWS, TRAY, MOVES, EVERY, UNIT, LINES, EMPTY, SHELLS, NOW, SLOWEST,
+        DRAWING, FIRST, MEMORY, SPENT, CARD, SSH, HANDLES, ADD
+    ] {
+        if shown(s, x) { n += 1 }
+    }
+    for x in KEYS { if shown(s, key_row(x)) { n += 1 } }
+    for x in ABOUT { if shown(s, x) { n += 1 } }
+    for i in 0..s.sites.len() { if shown(s, ping_row(s, i)) { n += 1 } }
+    if shown(s, computer_row(s.sites[0].name())) { n += 1 }
+    for c in s.prefs.computers { if shown(s, computer_row(c.ssh)) { n += 1 } }
+    n
+}
+
+/// Rows that stand in one card under a heading; nothing if none of them has what was typed. The
+/// body gets how many rows there are above, for the lines between them.
+priv fn part(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, of: berth.app.Section, title: str,
+    rows: Vec<(str, str, str)>, body: |mut ui.View<berth.app.Msg>, mut u64| -> (),
 ) {
-    v.col(key, ui.Box {
+    let p = s.pal
+    let some = false
+    for x in rows { if shown(s, x) { some = true } }
+    if !some { return }
+    let all = typed(s).is_empty()
+    if title.is_empty() && all {
+        v.spacer("over ${of.name()}", berth.view.fixed(0.0), berth.view.fixed(p.u(22.0)))
+    } else {
+        v.row("title $title ${of.name()}", ui.Box {
+            align: .Baseline
+            gap: p.u(8.0)
+            pad: ui.Insets { left: 0.0, right: 0.0, top: p.u(22.0), bottom: p.u(9.0) }
+        }) { mut v =>
+            berth.view.say(
+                mut v, "text", if title.is_empty() { of.name() } else { title.clone() }, p, 15.0,
+                berth.theme.SEMIBOLD, p.ink,
+            )
+            if !all && !title.is_empty() {
+                berth.view.say(mut v, "of", of.name(), p, 13.5, berth.theme.REGULAR, p.faint)
+            }
+        }
+    }
+    v.col("card $title ${of.name()}", ui.Box {
         style: v.style(ui.Style {
             bg: .Some(p.panel)
             border_w: 1.0
@@ -188,30 +439,56 @@ priv fn card(
             clip_children: true
         })
     }) { mut v =>
-        body(mut v)
+        let n: u64 = 0
+        body(mut v, mut n)
     }
 }
 
-priv fn rule(mut v: ui.View<berth.app.Msg>, key: str, p: berth.theme.Palette) {
-    v.rect(key, ui.Box { style: v.style(ui.Style { bg: .Some(p.hair) }), h: berth.view.fixed(1.0) })
+/// One row of a card, with whatever is in it, if it has what was typed.
+priv fn any(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, mut n: u64, x: (str, str, str),
+    body: |mut ui.View<berth.app.Msg>| -> (),
+) {
+    if !shown(s, x) { return }
+    if n > 0 {
+        v.rect("over $n", ui.Box {
+            style: v.style(ui.Style { bg: .Some(s.pal.hair) }), h: berth.view.fixed(1.0)
+        })
+    }
+    n += 1
+    body(mut v)
 }
 
-/// A setting: its name, what it does, and its control.
+/// A setting with its control.
 priv fn line(
-    mut v: ui.View<berth.app.Msg>, first: bool, name: str, about: str, p: berth.theme.Palette,
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, mut n: u64, x: (str, str, str),
     control: |mut ui.View<berth.app.Msg>| -> (),
 ) {
-    if !first { rule(mut v, "over $name", p) }
-    v.row(name, ui.Box {
-        align: .Center, gap: p.u(18.0), pad: ui.Insets.xy(p.u(18.0), p.u(12.0))
-    }) { mut v =>
-        v.col("words", ui.Box { w: .Fill }) { mut v =>
-            berth.view.say(mut v, "name", name, p, 13.5, berth.theme.MEDIUM, p.ink)
-            if !about.is_empty() {
-                berth.view.say(mut v, "about", about, p, 12.5, berth.theme.REGULAR, p.faint)
+    let p = s.pal
+    any(s, mut v, mut n, x) { mut v =>
+        v.row(x.0, ui.Box {
+            align: .Center, gap: p.u(18.0), pad: ui.Insets.xy(p.u(18.0), p.u(12.0))
+        }) { mut v =>
+            v.col("words", ui.Box { w: .Fill }) { mut v =>
+                berth.view.say(mut v, "name", x.0, p, 13.5, berth.theme.MEDIUM, p.ink)
+                if !x.1.is_empty() {
+                    berth.view.say(mut v, "about", x.1, p, 12.5, berth.theme.REGULAR, p.faint)
+                }
             }
+            control(mut v)
         }
-        control(mut v)
+    }
+}
+
+/// One that only tells.
+priv fn tell(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, mut n: u64, x: (str, str, str), said: str,
+) {
+    line(s, mut v, mut n, x) { mut v =>
+        berth.view.say(
+            mut v, "said", if said.is_empty() { "not known here" } else { said.clone() }, s.pal,
+            13.5, berth.theme.MEDIUM, s.pal.ink,
+        )
     }
 }
 
@@ -305,32 +582,40 @@ priv fn theme_card(mut v: ui.View<berth.app.Msg>, i: u64, on: bool, p: berth.the
     }
 }
 
-priv fn themes(s: berth.app.App, mut v: ui.View<berth.app.Msg>, dark: bool) {
+priv fn themes(s: berth.app.App, mut v: ui.View<berth.app.Msg>, mut n: u64, dark: bool) {
     let p = s.pal
     let now = berth.theme.find(if dark { s.prefs.dark } else { s.prefs.light }, dark)
-    rule(mut v, if dark { "over dark" } else { "over light" }, p)
-    v.col(if dark { "dark" } else { "light" }, ui.Box {
-        gap: p.u(9.0), pad: ui.Insets.xy(p.u(18.0), p.u(14.0))
-    }) { mut v =>
-        v.row("title", ui.Box { align: .Center, gap: p.u(8.0) }) { mut v =>
-            berth.view.say(
-                mut v, "text", if dark { "When dark" } else { "When light" }, p, 13.5,
-                berth.theme.MEDIUM, p.soft,
-            )
-            if dark == p.dark {
-                v.row("now", ui.Box {
-                    w: .Hug
-                    style: v.style(ui.Style {
-                        bg: .Some(p.sel), radius: 9.0, pad: ui.Insets.xy(p.u(7.0), 1.0)
-                    })
-                }) { mut v =>
-                    berth.view.say(mut v, "text", "on screen", p, 11.5, berth.theme.REGULAR, p.ink)
+    any(s, mut v, mut n, if dark { DARK } else { LIGHT }) { mut v =>
+        v.col(if dark { "dark" } else { "light" }, ui.Box {
+            gap: p.u(9.0), pad: ui.Insets.xy(p.u(18.0), p.u(14.0))
+        }) { mut v =>
+            v.row("title", ui.Box { align: .Center, gap: p.u(8.0) }) { mut v =>
+                berth.view.say(
+                    mut v,
+                    "text",
+                    if dark { DARK.0 } else { LIGHT.0 },
+                    p,
+                    13.5,
+                    berth.theme.MEDIUM,
+                    p.soft,
+                )
+                if dark == p.dark {
+                    v.row("now", ui.Box {
+                        w: .Hug
+                        style: v.style(ui.Style {
+                            bg: .Some(p.sel), radius: 9.0, pad: ui.Insets.xy(p.u(7.0), 1.0)
+                        })
+                    }) { mut v =>
+                        berth.view.say(
+                            mut v, "text", "on screen", p, 11.5, berth.theme.REGULAR, p.ink,
+                        )
+                    }
                 }
             }
-        }
-        v.row("cards", ui.Box { gap: p.u(10.0) }) { mut v =>
-            for i in 0..berth.theme.PRESETS.len() {
-                if berth.theme.PRESETS[i].dark == dark { theme_card(mut v, i, i == now, p) }
+            v.row("cards", ui.Box { gap: p.u(10.0) }) { mut v =>
+                for i in 0..berth.theme.PRESETS.len() {
+                    if berth.theme.PRESETS[i].dark == dark { theme_card(mut v, i, i == now, p) }
+                }
             }
         }
     }
@@ -339,75 +624,300 @@ priv fn themes(s: berth.app.App, mut v: ui.View<berth.app.Msg>, dark: bool) {
 priv fn appearance(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
     let p = s.pal
     let q = s.prefs.clone()
-    heading(mut v, "Theme", p)
-    card(mut v, "theme", p) { mut v =>
-        line(mut v, true, "Light or dark", "", p) { mut v =>
+    part(s, mut v, .Appearance, "Theme", [MODE, DARK, LIGHT]) { mut v, mut n =>
+        line(s, mut v, mut n, MODE) { mut v =>
             choice(mut v, p, [
                 ("Match the system", q.mode is .System, .Mode { v: .System }),
                 ("Dark", q.mode is .Dark, .Mode { v: .Dark }),
                 ("Light", q.mode is .Light, .Mode { v: .Light }),
             ])
         }
-        themes(s, mut v, true)
-        themes(s, mut v, false)
+        themes(s, mut v, mut n, true)
+        themes(s, mut v, mut n, false)
     }
-    heading(mut v, "Window", p)
-    card(mut v, "window", p) { mut v =>
-        line(mut v, true, "Text size", "Everything grows with it", p) { mut v =>
-            choice(mut v, p, [("$n%", q.text == n, .Text { n }) for n in [90u64, 100, 110, 125]])
+    part(s, mut v, .Appearance, "Window", [TEXT, ROWS, TRAY, MOVES]) { mut v, mut n =>
+        line(s, mut v, mut n, TEXT) { mut v =>
+            choice(mut v, p, [("$t%", q.text == t, .Text { n: t }) for t in berth.app.TEXTS])
         }
-        line(
-            mut v, false, "Rows", "By their number: compact from eight containers on", p,
-        ) { mut v =>
+        line(s, mut v, mut n, ROWS) { mut v =>
             choice(mut v, p, [
                 ("By their number", q.rows is .Auto, .Rows { v: .Auto }),
                 ("Roomy", q.rows is .Roomy, .Rows { v: .Roomy }),
                 ("Compact", q.rows is .Compact, .Rows { v: .Compact }),
             ])
         }
-        line(
-            mut v, false, "Movement",
-            "Boxes come down, choices fade. Never longer than 0.2 seconds", p,
-        ) { mut v =>
-            toggle(mut v, q.motion, p, .Motion)
+        line(s, mut v, mut n, TRAY) { mut v =>
+            choice(mut v, p, [
+                ("Never", q.tray is .Never, .Tray { v: .Never }),
+                ("Closed", q.tray is .Closed, .Tray { v: .Closed }),
+                ("Closed or minimised", q.tray is .Both, .Tray { v: .Both }),
+            ])
         }
+        line(s, mut v, mut n, MOVES) { mut v => toggle(mut v, q.motion, p, .Motion) }
     }
 }
 
 priv fn reading(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
     let p = s.pal
     let q = s.prefs.clone()
-    heading(mut v, "Figures", p)
-    card(mut v, "figures", p) { mut v =>
-        line(mut v, true, "Look every", "Only at the computer on screen", p) { mut v =>
-            choice(mut v, p, [("$n s", q.every == n, .Every { n }) for n in [1u64, 2, 5, 10]])
+    part(s, mut v, .Reading, "Figures", [EVERY, UNIT]) { mut v, mut n =>
+        line(s, mut v, mut n, EVERY) { mut v =>
+            choice(mut v, p, [("$t s", q.every == t, .Every { n: t }) for t in [1u64, 2, 5, 10]])
         }
-        line(
-            mut v, false, "One box on the deck is",
-            "To fit: 32 MB, or more when there is much to show", p,
-        ) { mut v =>
+        line(s, mut v, mut n, UNIT) { mut v =>
             choice(mut v, p, [
-                (if n == 0 { "To fit" } else { "$n MB" }, q.unit == n, .Unit { n })
-                for n in [0u64, 32, 64, 128, 256]
+                (if t == 0 { "To fit" } else { "$t MB" }, q.unit == t, .Unit { n: t })
+                for t in [0u64, 32, 64, 128, 256]
             ])
         }
     }
-    heading(mut v, "Lists", p)
-    card(mut v, "lists", p) { mut v =>
-        line(
-            mut v, true, "Earlier lines of each log", "New ones always come by themselves", p,
-        ) { mut v =>
-            choice(mut v, p, [("$n", q.lines == n, .Lines { n }) for n in [100u64, 200, 500, 1000]])
+    part(s, mut v, .Reading, "Lists", [LINES, EMPTY]) { mut v, mut n =>
+        line(s, mut v, mut n, LINES) { mut v =>
+            choice(
+                mut v, p, [("$t", q.lines == t, .Lines { n: t }) for t in [100u64, 200, 500, 1000]],
+            )
         }
-        line(
+        line(s, mut v, mut n, EMPTY) { mut v => toggle(mut v, q.empty, p, .Empty) }
+    }
+    part(s, mut v, .Reading, "Outside berth", [SHELLS]) { mut v, mut n =>
+        if s.terminals.is_empty() {
+            tell(s, mut v, mut n, SHELLS, "None was found")
+            return
+        }
+        line(s, mut v, mut n, SHELLS) { mut v =>
+            let one = false
+            for i in s.terminals { if berth.away.TERMINALS[i].0 == q.terminal { one = true } }
+            let all: Vec<(
+                str, bool, berth.app.Set,
+            )> = [("The first found", !one, .Terminal { i: -1 })]
+            for i in s.terminals {
+                if all.len() == 6 { break }
+                let t = berth.away.TERMINALS[i]
+                all.push((t.1.clone(), t.0 == q.terminal, .Terminal { i: i.to_i64() }))
+            }
+            choice(mut v, p, all)
+        }
+    }
+}
+
+/// One of the four figures at the top, with its last minutes as a line.
+priv fn tile(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, i: u64, name: str, value: str, under: str,
+    least: f32, of: |berth.app.Point| -> f32,
+) {
+    let p = s.pal
+    let now = s.now_ms
+    // The lines fill their place from the first minute on.
+    let known = std.num.clamp(
+        if s.own.past.is_empty() { 0 } else { now - s.own.past[0].at }, 60_000, berth.own.PAST,
+    )
+    let past = berth.app.steps(s.own.past, now - known, now + 1, berth.app.STEPS) { x => of(x) }
+    let peak = least
+    for x in past { peak = std.num.max(peak, x) }
+    let words = (if value.is_empty() { "–" } else { value.clone() }).split(" ")
+    let wide = (std.num.min(p.u(1010.0), v.vp().w * 0.94) - p.u(218.0 + 52.0) - 3.0) / 4.0
+    v.col(name, ui.Box {
+        w: berth.view.fixed(wide)
+        pad: ui.Insets { left: p.u(18.0), right: p.u(14.0), top: p.u(13.0), bottom: p.u(14.0) }
+    }) { mut v =>
+        if i > 0 {
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(0.0, 0.0, 1.0, p.u(152.0)), fill: p.hair
+            })
+        }
+        berth.view.cut(mut v, "name", name, .Fill, p, 12.5, berth.theme.REGULAR, p.faint)
+        v.row("value", ui.Box { w: .Hug, align: .Baseline, gap: p.u(4.0) }) { mut v =>
+            berth.view.say(mut v, "n", words[0], p, 27.0, berth.theme.CLOSE, p.ink)
+            if words.len() > 1 {
+                berth.view.say(mut v, "unit", words[1], p, 13.5, berth.theme.MEDIUM, p.soft)
+            }
+        }
+        v.col("under", ui.Box { h: berth.view.fixed(p.u(34.0)) }) { mut v =>
+            berth.view.say(mut v, "text", under, p, 12.0, berth.theme.REGULAR, p.soft)
+        }
+        v.spacer("gap", berth.view.fixed(0.0), berth.view.fixed(p.u(6.0)))
+        let (w, h) = (wide - p.u(32.0), p.u(34.0))
+        v.stack("line", ui.Box { w: berth.view.fixed(w), h: berth.view.fixed(h) }) { mut v =>
+            let at: u64 = 0
+            while at < past.len() - 1 {
+                berth.opened.curve(
+                    mut v, "from $at", past, at,
+                    std.num.min(at + berth.opened.PIECE, past.len() - 1), peak * 1.08, w, h,
+                    p.trace(i.to_u8()), true,
+                )
+                at += berth.opened.PIECE
+            }
+        }
+    }
+}
+
+/// What berth itself uses.
+priv fn usage(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    let up = if s.own.begun > 0 && s.ns > s.own.begun {
+        (s.ns - s.own.begun) / 1_000_000_000
+    } else {
+        0
+    }
+    let share = s.own.share ?? berth.own.Share {}
+    let (known, l) = if s.own.look is .Some(x) {
+        (true, x.clone())
+    } else {
+        (false, berth.own.Look {})
+    }
+    let two = known && !(s.own.share is .None)
+    let (half, most) = s.own.quick()
+    let (memory, driver) = if l.card is .Some(c) {
+        (c.memory, c.driver.clone())
+    } else {
+        (0u64, "")
+    }
+    part(s, mut v, .Usage, "Now", [NOW]) { mut v, mut n =>
+        any(s, mut v, mut n, NOW) { mut v =>
+            v.row("tiles", ui.Box {}) { mut v =>
+                tile(
+                    s,
+                    mut v,
+                    0,
+                    "Processor",
+                    if two { "${berth.words.tenth(share.cpu.to_f64())} %" } else { "" },
+                    if known && up > 0 {
+                        "of one processor, ${berth.words.tenth(l.cpu.to_f64() / up.to_f64() / 10_000_000.0)}% on average"
+                    } else {
+                        ""
+                    },
+                    5.0,
+                ) { x =>
+                    x.cpu
+                }
+                tile(
+                    s, mut v, 1, "Memory", if known { berth.words.memory(l.memory) } else { "" },
+                    if known { "${berth.words.memory(l.most)} at most" } else { "" }, 209715200.0,
+                ) { x =>
+                    x.memory.to_f32()
+                }
+                tile(
+                    s,
+                    mut v,
+                    2,
+                    "Graphics card",
+                    if two && share.card >= 0.0 {
+                        "${berth.words.tenth(share.card.to_f64())} %"
+                    } else {
+                        ""
+                    },
+                    if !driver.is_empty() {
+                        "and ${berth.words.memory(memory)} of memory"
+                    } else {
+                        "Its driver does not tell"
+                    },
+                    5.0,
+                ) { x =>
+                    x.came
+                }
+                tile(
+                    s,
+                    mut v,
+                    3,
+                    "From key to picture",
+                    if half > 0 { berth.words.quick(half) } else { "" },
+                    if half > 0 { "99 of 100 within ${berth.words.quick(most)}" } else { "" },
+                    20.0,
+                ) { x =>
+                    x.went
+                }
+            }
+        }
+    }
+    let quick: Vec<(str, str, str)> = [SLOWEST, DRAWING, FIRST]
+    for i in 0..s.sites.len() { quick.push(ping_row(s, i)) }
+    part(s, mut v, .Usage, "How quickly it answers", quick) { mut v, mut n =>
+        tell(
+            s, mut v, mut n, SLOWEST,
+            if s.own.slowest > 0 { berth.words.quick(s.own.slowest) } else { "" },
+        )
+        tell(
+            s,
             mut v,
-            false,
-            "Projects with nothing in them",
-            "Pods that were made and never filled",
-            p,
-        ) { mut v =>
-            toggle(mut v, q.empty, p, .Empty)
+            mut n,
+            DRAWING,
+            if s.own.drawn > 0 {
+                "${berth.words.quick(s.own.drawing())}, ${s.own.drawn} so far"
+            } else {
+                ""
+            },
+        )
+        tell(
+            s, mut v, mut n, FIRST,
+            if s.own.first > 0 { berth.words.quick(s.own.first) } else { "" },
+        )
+        for i in 0..s.sites.len() {
+            let said = "–"
+            for x in s.own.pings {
+                if x.0 == s.sites[i].key {
+                    said = if x.1 > 0 { berth.words.quick(x.1 / 1000) } else { "no answer" }
+                }
+            }
+            if s.sites[i].feed.link is .Off | .Lost { .. } { said = "not connected" }
+            tell(s, mut v, mut n, ping_row(s, i), said)
         }
+    }
+    part(s, mut v, .Usage, "In detail", [MEMORY, SPENT, CARD, SSH, HANDLES]) { mut v, mut n =>
+        tell(
+            s,
+            mut v,
+            mut n,
+            MEMORY,
+            if l.shared > 0 {
+                "${berth.words.memory(l.memory - std.num.min(l.shared, l.memory))} its own, ${berth.words.memory(l.shared)} shared"
+            } else {
+                ""
+            },
+        )
+        tell(
+            s,
+            mut v,
+            mut n,
+            SPENT,
+            if known {
+                "${berth.words.spent(l.cpu / 1_000_000)} in ${berth.words.long(up.to_i64())}"
+            } else {
+                ""
+            },
+        )
+        tell(
+            s,
+            mut v,
+            mut n,
+            CARD,
+            if driver.is_empty() { "" } else { "through the driver $driver" },
+        )
+        tell(
+            s,
+            mut v,
+            mut n,
+            SSH,
+            if !known {
+                ""
+            } else if l.ssh == 0 {
+                "none"
+            } else {
+                "${l.ssh} running, ${berth.words.memory(l.ssh_memory)}, ${berth.words.tenth(share.ssh.to_f64())}%"
+            },
+        )
+        tell(s, mut v, mut n, HANDLES, if known { "${l.threads} and ${l.files}" } else { "" })
+    }
+    if typed(s).is_empty() {
+        v.spacer("gap", berth.view.fixed(0.0), berth.view.fixed(p.u(12.0)))
+        berth.view.say(
+            mut v,
+            "how",
+            "While this page is open berth reads and draws it anew every second, and that is in the figures too. The lines show the last five minutes at most.",
+            p,
+            13.5,
+            berth.theme.REGULAR,
+            p.soft,
+        )
     }
 }
 
@@ -435,14 +945,19 @@ priv fn computer(
 
 priv fn computers(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
     let p = s.pal
-    heading(mut v, "Your computers", p)
-    card(mut v, "computers", p) { mut v =>
-        computer(mut v, "here", "laptop", s.sites[0].name(), s.sites[0].feed.link, p) { mut _v => }
+    let rows: Vec<(str, str, str)> = [computer_row(s.sites[0].name()), ADD]
+    for c in s.prefs.computers { rows.push(computer_row(c.ssh)) }
+    part(s, mut v, .Computers, "Your computers", rows) { mut v, mut n =>
+        any(s, mut v, mut n, computer_row(s.sites[0].name())) { mut v =>
+            computer(
+                mut v, "here", "laptop", s.sites[0].name(), s.sites[0].feed.link, p,
+            ) { mut _v => }
+        }
         for i in 0..s.prefs.computers.len() {
             let c = s.prefs.computers[i].clone()
             let link: berth.feed.Link = .Off
             for x in s.sites { if x.key == c.ssh { link = x.feed.link.clone() } }
-            rule(mut v, "over ${c.ssh}", p)
+            any(s, mut v, mut n, computer_row(c.ssh)) { mut v =>
             computer(mut v, c.ssh, "tower", c.ssh, link, p) { mut v =>
                 berth.view.say(
                     mut v, "at the start", "Connect at the start", p, 12.5, berth.theme.REGULAR,
@@ -463,8 +978,9 @@ priv fn computers(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
                     )
                 }
             }
+            }
         }
-        rule(mut v, "over add", p)
+        any(s, mut v, mut n, ADD) { mut v =>
         v.row("add", ui.Box {
             align: .Center, gap: p.u(10.0), pad: ui.Insets.xy(p.u(18.0), p.u(12.0))
         }) { mut v =>
@@ -506,72 +1022,82 @@ priv fn computers(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
                 )
             }
         }
+        }
     }
-    v.spacer("gap", berth.view.fixed(0.0), berth.view.fixed(p.u(12.0)))
-    berth.view.say(
-        mut v,
-        "how",
-        "berth reaches another computer through SSH with the key you already have, and opens no port on it. It needs Podman's socket there: systemctl --user enable --now podman.socket",
-        p,
-        13.5,
-        berth.theme.REGULAR,
-        p.soft,
-    )
+    if typed(s).is_empty() {
+        v.spacer("gap", berth.view.fixed(0.0), berth.view.fixed(p.u(12.0)))
+        berth.view.say(
+            mut v,
+            "how",
+            "berth reaches another computer through SSH with the key you already have, and opens no port on it. It needs Podman's socket there: systemctl --user enable --now podman.socket",
+            p,
+            13.5,
+            berth.theme.REGULAR,
+            p.soft,
+        )
+    }
 }
 
-priv fn keys(mut v: ui.View<berth.app.Msg>, p: berth.theme.Palette) {
-    v.spacer("gap", berth.view.fixed(0.0), berth.view.fixed(p.u(22.0)))
-    card(mut v, "keys", p) { mut v =>
-        for i in 0..KEYS.len() {
-            line(mut v, i == 0, KEYS[i].0, "", p) { mut v =>
+priv fn keys(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    part(s, mut v, .Keys, "", [key_row(x) for x in KEYS]) { mut v, mut n =>
+        for x in KEYS {
+            line(s, mut v, mut n, key_row(x)) { mut v =>
                 v.row("keys", ui.Box { w: .Hug, gap: p.u(5.0) }) { mut v =>
-                    berth.view.key(mut v, "one", KEYS[i].1, p)
-                    if !KEYS[i].2.is_empty() { berth.view.key(mut v, "other", KEYS[i].2, p) }
+                    berth.view.key(mut v, "one", x.1, p)
+                    if !x.2.is_empty() { berth.view.key(mut v, "other", x.2, p) }
                 }
             }
         }
     }
 }
 
-priv fn about(mut v: ui.View<berth.app.Msg>, p: berth.theme.Palette) {
-    v.spacer("gap", berth.view.fixed(0.0), berth.view.fixed(p.u(22.0)))
-    card(mut v, "about", p) { mut v =>
-        let all: [(str, str)] = [
-            (
-                "berth",
-                "Version ${berth.VERSION}, in Blood. This version only looks: it cannot start, stop or delete anything.",
-            ),
-            (
-                "Licence",
-                "Apache License, version 2.0. It comes without any warranty.",
-            ),
-            (
-                "Thanks",
-                "To BoltTorrent by Piwqust (Apache), for its movement, themes and settings; to Blood and its ui package; to the with icons set (MIT); and to Archivo and Commit Mono (Open Font License).",
-            ),
-        ]
-        for i in 0..all.len() {
-            if i > 0 { rule(mut v, "over ${all[i].0}", p) }
-            v.col(all[i].0, ui.Box {
-                gap: p.u(2.0), pad: ui.Insets.xy(p.u(18.0), p.u(13.0))
-            }) { mut v =>
-                berth.view.say(mut v, "name", all[i].0, p, 13.5, berth.theme.MEDIUM, p.ink)
-                berth.view.say(mut v, "text", all[i].1, p, 13.5, berth.theme.REGULAR, p.soft)
+priv fn about(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    part(s, mut v, .About, "", [x.clone() for x in ABOUT]) { mut v, mut n =>
+        for x in ABOUT {
+            any(s, mut v, mut n, x) { mut v =>
+                v.col(x.0, ui.Box {
+                    gap: p.u(2.0), pad: ui.Insets.xy(p.u(18.0), p.u(13.0))
+                }) { mut v =>
+                    berth.view.say(mut v, "name", x.0, p, 13.5, berth.theme.MEDIUM, p.ink)
+                    berth.view.say(mut v, "text", x.1, p, 13.5, berth.theme.REGULAR, p.soft)
+                }
             }
         }
     }
 }
 
+priv fn section(s: berth.app.App, mut v: ui.View<berth.app.Msg>, of: berth.app.Section) {
+    match of {
+        .Appearance => appearance(s, mut v)
+        .Reading => reading(s, mut v)
+        .Usage => usage(s, mut v)
+        .Computers => computers(s, mut v)
+        .Keys => keys(s, mut v)
+        .About => about(s, mut v)
+    }
+}
+
 pub fn settings(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
     let p = s.pal
+    let all = typed(s).is_empty()
+    let found = if all { 0 } else { hits(s) }
+    let (sign, title, about) = if all {
+        (s.section.icon(), s.section.name(), s.section.about())
+    } else if found == 0 {
+        ("search", "Nothing found", "No setting and no key has all these words")
+    } else {
+        ("search", "$found found", "In all sections")
+    }
     let (w, h) = (
         std.num.min(p.u(1010.0), v.vp().w * 0.94), std.num.min(p.u(760.0), v.vp().h - p.u(88.0)),
     )
-    over(mut v, "sheet", p, t, (v.vp().h - h) / 2.0 + 8.0 * (1.0 - t)) { mut v =>
+    over(mut v, "sheet", s.settings, p, t, (v.vp().h - h) / 2.0 + 8.0 * (1.0 - t)) { mut v =>
         v.row("card", ui.Box {
             w: berth.view.fixed(w)
             h: berth.view.fixed(h)
-            style: v.style(card_style(p, p.ground, t))
+            style: v.style(card_style(p, p.ground, t, s.settings))
         }) { mut v =>
             v.col("sections", ui.Box {
                 w: berth.view.fixed(p.u(218.0))
@@ -584,8 +1110,17 @@ pub fn settings(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
                 }) { mut v =>
                     berth.view.say(mut v, "text", "Settings", p, 19.0, berth.theme.BOLD, p.ink)
                 }
+                berth.view.search(mut v, 0.0, 34.0, p) { mut v =>
+                    berth.view.field(
+                        mut v, "settings-box", "Search", s.settings_query, 13.5, p,
+                    ) { move change =>
+                        berth.app.Msg.SettingsQuery { change }
+                    }
+                    if all { berth.view.key(mut v, "key", "Ctrl F", p) }
+                }
+                v.spacer("under search", berth.view.fixed(0.0), berth.view.fixed(p.u(6.0)))
                 for x in berth.app.SECTIONS {
-                    let on = x == s.section
+                    let on = all && x == s.section
                     let ink = if on { p.ink } else { p.soft }
                     v.row(x.name(), ui.Box {
                         h: berth.view.fixed(p.u(34.0))
@@ -623,15 +1158,11 @@ pub fn settings(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
                             bg: .Some(p.panel), border_w: 1.0, border: .Some(p.line), radius: 9.0
                         })
                     }) { mut v =>
-                        berth.view.icon(mut v, "icon", s.section.icon(), 20.0, p.ink, p)
+                        berth.view.icon(mut v, "icon", sign, 20.0, p.ink, p)
                     }
                     v.col("words", ui.Box { w: .Fill }) { mut v =>
-                        berth.view.say(
-                            mut v, "name", s.section.name(), p, 16.0, berth.theme.SEMIBOLD, p.ink,
-                        )
-                        berth.view.say(
-                            mut v, "about", s.section.about(), p, 12.5, berth.theme.REGULAR, p.soft,
-                        )
+                        berth.view.say(mut v, "name", title, p, 16.0, berth.theme.SEMIBOLD, p.ink)
+                        berth.view.say(mut v, "about", about, p, 12.5, berth.theme.REGULAR, p.soft)
                     }
                     v.row("close", ui.Box {
                         w: berth.view.fixed(p.u(32.0))
@@ -659,18 +1190,18 @@ pub fn settings(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
                         )
                     }
                 }
-                v.scroll(s.section.name(), ui.Box { h: .Fill }) { mut v =>
+                v.scroll(
+                    if all { s.section.name() } else { "found" }, ui.Box { h: .Fill },
+                ) { mut v =>
                     v.col("page", ui.Box {
                         pad: ui.Insets {
                             left: p.u(26.0), right: p.u(26.0), top: 0.0, bottom: p.u(26.0)
                         }
                     }) { mut v =>
-                        match s.section {
-                            .Appearance => appearance(s, mut v)
-                            .Reading => reading(s, mut v)
-                            .Computers => computers(s, mut v)
-                            .Keys => keys(mut v, p)
-                            .About => about(mut v, p)
+                        if all {
+                            section(s, mut v, s.section)
+                        } else {
+                            for x in berth.app.SECTIONS { section(s, mut v, x) }
                         }
                     }
                 }

@@ -23,36 +23,28 @@ pub fn night() -> bool needs { std.sys.Process } {
     }
 }
 
-/// Opens an address in the browser. `setsid` lets it go its own way at once.
+/// Opens an address in the browser.
 priv fn browse(address: str) needs { std.sys.Process } {
-    let c = std.sys.command("setsid")
-    for a in [
-        "-f",
-        "xdg-open",
-        if address.ends_with("443") { "https://$address" } else { "http://$address" },
-    ] {
-        std.sys.arg(mut c, a)
-    }
-    let got = try std.sys.spawn_io(c, std.sys.SpawnOptions {
-        stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true
-    })
-    match move got {
-        .Err(_) => {}
-        .Ok(k) => { let _ = try std.sys.IoChild.wait(move k) }
-    }
+    let _ = berth.away.go("", [
+        "xdg-open", if address.ends_with("443") { "https://$address" } else { "http://$address" }
+    ])
 }
 
 /// The sockets to be woken by.
 pub fn wires(s: berth.app.App) -> Vec<i32> {
     let out: Vec<i32> = []
     for x in s.sites { x.feed.wires(mut out) }
+    for a in s.asked { out.push(a.wire.raw) }
     out
 }
 
 /// So many milliseconds until berth looks by itself, if no socket wakes it before.
 pub fn pause(s: berth.app.App) -> i64 {
-    if !s.leaving.is_empty() { return 40 }
-    let calm = true
+    if !s.leaving.is_empty() || !s.calls.is_empty() { return 40 }
+    for j in s.jobs { if j.run.rests() { return 40 } }
+    if s.watched() && !(s.still && s.world.pace == 0) { return 1000 }
+    let calm = s.notice is .None
+    for x in s.sites { if !x.doing.is_empty() { calm = false } }
     for x in s.sites {
         if x.feed.hurry() { return 40 }
         if x.feed.link is .Waiting | .Lost { .. } { calm = false }
@@ -63,8 +55,138 @@ pub fn pause(s: berth.app.App) -> i64 {
 pub fn clock(mut s: berth.app.App) needs { std.sys.Clock } {
     let wall = std.sys.Clock.wall()
     s.now = wall.ns / 1_000_000_000
+    s.now_ms = wall.ns / 1_000_000
     s.ns = std.sys.Clock.now()
     s.offset = std.sys.Clock.zone_offset(wall) ?? 0
+}
+
+/// Containers are looked at closely by the dozen, but not all at once.
+const AT_ONCE: u64 = 6
+const FLOOR: str = "berth could not write the file: is the disk full, or the folder not yours?"
+
+/// A file that did not exist and that only its owner can read, in a folder of the same kind; -1 if
+/// it can not be.
+priv fn new_file(path: str) -> i32 needs { std.sys.Fs } {
+    let end: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { end = i } }
+    let made = end == 0
+    // The folder of a computer lies in one that may be missing too.
+    let up: u64 = 0
+    for i in 0..end { if path.byte(i) == '/' { up = i } }
+    if up > 0 { std.sys.Fs.create_dir_mode(path[..up], 0o700u32) ?? () }
+    if !made { std.sys.Fs.create_dir_mode(path[..end], 0o700u32) ?? () }
+    let got = try std.sys.Fs.open_mode_os(
+        std.path.OsPath.from_str("$path.part"), .CreateNew, 0o600u32,
+    )
+    match move got { .Err(_) => -1, .Ok(fd) => std.os.into_raw(move fd) }
+}
+
+/// Takes the body into the file, as far as it has come. Whether it could be written.
+priv fn pour(mut a: berth.call.Asked) -> bool needs { std.sys.Fs } {
+    if a.wire.status != 200 || a.wire.body.is_empty() { return true }
+    let some = std.mem.take(mut a.wire.body)
+    let fd = std.os.from_raw(a.file)
+    let good = try {
+        std.sys.Fs.write_all(fd, some)?
+        true
+    } catch { _ => false }
+    let _ = std.os.into_raw(move fd)
+    a.wrote += some.len()
+    good
+}
+
+/// The file has its name only when it is whole.
+priv fn finish(a: berth.call.Asked, good: bool) -> bool needs { std.sys.Fs } {
+    let fd = std.os.from_raw(a.file)
+    let whole = good && (try {
+        std.sys.Fs.sync(fd, .Stable)?
+        true
+    } catch { _ => false })
+    std.sys.Fs.close(move fd) ?? ()
+    let named = whole && (try {
+        std.sys.Fs.rename("${a.call.file}.part", a.call.file)?
+        true
+    } catch { _ => false })
+    if !named { std.sys.Fs.remove("${a.call.file}.part") ?? () }
+    named
+}
+
+/// Sends the short questions that were written down.
+priv fn send(mut s: berth.app.App) needs { std.sys.Unix, std.sys.Net, std.sys.Fs } {
+    let details: u64 = 0
+    for a in s.asked { if a.call.to is .Details { .. } { details += 1 } }
+    let wait: Vec<berth.call.Call> = []
+    for c in std.mem.take(mut s.calls) {
+        let i: u64 = 0
+        while i < s.sites.len() && s.sites[i].key != c.key { i += 1 }
+        let socket = if i < s.sites.len() { s.sites[i].feed.socket.clone() } else { "" }
+        if socket.is_empty() {
+            s.answered(c, berth.call.refused("the computer is not connected"))
+            continue
+        }
+        if c.to is .Details { .. } {
+            if details >= AT_ONCE {
+                wait.push(c.clone())
+                continue
+            }
+            details += 1
+        }
+        let file: i32 = if c.file.is_empty() { -1 } else { new_file(c.file) }
+        if file < 0 && !c.file.is_empty() {
+            s.answered(c, berth.call.refused(FLOOR))
+            continue
+        }
+        let wire = berth.http.send(socket, c.how, "${berth.podman.API}${c.path}")
+        let a = berth.call.Asked {
+            call: c.clone(), wire: move wire, begun: s.ns, until: s.ns + c.to.patience(), file
+        }
+        if a.wire.raw >= 0 { s.asked.push(move a) } else {
+            if file >= 0 { let _ = finish(a, false) }
+            s.answered(c, berth.call.refused("Podman does not answer at its socket"))
+        }
+    }
+    // Answers may have written down more.
+    for c in wait { s.calls.push(c.clone()) }
+}
+
+/// Takes the answers that are there. Whether one was.
+priv fn hear(mut s: berth.app.App) -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let new = false
+    let k: u64 = 0
+    while k < s.asked.len() {
+        s.asked[k].wire.pump()
+        let poured = s.asked[k].file < 0 || pour(mut s.asked[k])
+        let late = s.ns > s.asked[k].until
+        if !s.asked[k].wire.over && poured && !late {
+            k += 1
+            continue
+        }
+        let a = s.asked.remove(k) ?? break
+        let said = if !poured {
+            berth.call.refused(FLOOR)
+        } else if !a.wire.over {
+            berth.call.refused("Podman took too long")
+        } else {
+            berth.call.answer(a.wire.status, a.wire.broken, a.wire.body)
+        }
+        said.took = std.sys.Clock.now() - a.begun
+        if a.file >= 0 {
+            let whole = finish(a, said.good && a.wrote > 0)
+            if said.good && !whole {
+                said = berth.call.refused(if a.wrote == 0 { "Podman sent nothing" } else { FLOOR })
+            }
+        }
+        let i: u64 = 0
+        while i < s.sites.len() && s.sites[i].key != a.call.key { i += 1 }
+        if i < s.sites.len() {
+            s.sites[i].feed.done_with(a.wire.raw)
+        } else {
+            s.sites[0].feed.done_with(a.wire.raw)
+        }
+        s.answered(a.call, said)
+        new = true
+    }
+    new
 }
 
 /// Whether there is something new to draw.
@@ -90,6 +212,7 @@ pub fn turn(
             s.sites[i].feed.want(on)
             s.sites[i].feed.every = if i == s.at { s.prefs.every } else { 0 }
             let news: Vec<berth.feed.News> = []
+            s.sites[i].feed.wall = s.now_ms
             s.sites[i].feed.turn(s.ns, mut news)
             if kids.tend(mut s.sites[i].feed, s.ns, mut news) {
                 s.sites[i].feed.turn(s.ns, mut news)
@@ -108,13 +231,15 @@ pub fn turn(
         if s.read_logs {
             let ids = [x.0.clone() for x in s.log_of]
             for i in 0..s.sites.len() {
-                if i == s.at {
-                    s.sites[i].feed.follow(ids, s.prefs.lines)
-                } else {
-                    s.sites[i].feed.end_logs()
-                }
+                if i != s.at { s.sites[i].feed.end_logs() } else if s.span is .Some(x) {
+                    if s.only >= 0 && s.only < ids.len().to_i64() {
+                        s.sites[i].feed.between(s.only.to_u64(), ids[s.only.to_u64()], x.0, x.1)
+                    }
+                } else { s.sites[i].feed.follow(ids, s.prefs.lines) }
             }
         }
+        send(mut s)
+        if hear(mut s) { new = true }
         if s.keep_prefs {
             s.trouble = if files.keep_prefs(s.prefs) {
                 ""
@@ -124,6 +249,20 @@ pub fn turn(
         }
         if s.keep_seen { let _ = files.keep_seen(s.seen) }
     }
+    // Tests draw the same whatever computer they run on.
+    if !(s.still && s.world.pace == 0) && s.own.tend(s.ns, s.now_ms, s.watched()) && s.watched() {
+        new = true
+        for i in 0..s.sites.len() {
+            let key = s.sites[i].key.clone()
+            let there = s.sites[i].feed.link is .Up
+            for a in s.asked { if a.call.key == key && a.call.to is .Ping { there = false } }
+            if there { s.calls.push(berth.call.Call { key: move key, path: "/_ping", to: .Ping }) }
+        }
+    }
+    if s.still && berth.demo.serve(mut s) { new = true }
+    if s.tend() { new = true }
+    // What that wrote down goes out at once.
+    if !s.still { send(mut s) }
     s.read_logs = false
     s.keep_prefs = false
     s.keep_seen = false
@@ -131,6 +270,26 @@ pub fn turn(
     if !s.open.is_empty() {
         let address = std.mem.replace(mut s.open, "")
         if !s.still { browse(address) }
+    }
+    if !s.folder.is_empty() {
+        let path = std.mem.replace(mut s.folder, "")
+        let why = if s.still { "" } else { berth.away.open_folder(path) }
+        if !why.is_empty() {
+            s.say("The folder did not open", why, true)
+            new = true
+        }
+    }
+    let run = std.mem.replace(mut s.terminal, .None)
+    if move run is .Some(what) {
+        let why = if s.still {
+            ""
+        } else {
+            berth.away.in_terminal(s.prefs.terminal, what.0, what.1)
+        }
+        if !why.is_empty() {
+            s.say("The terminal did not open", why, true)
+            new = true
+        }
     }
     new
 }

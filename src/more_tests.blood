@@ -1,0 +1,53 @@
+/// What Podman says of one container, of images, volumes and the disk; and what goes outside berth.
+namespace berth.more_tests
+
+priv fn bytes(text: str) -> Vec<u8> { std.bytes.of_str(text)[..].to_vec() }
+
+test "a container is looked at closely" {
+    let .Some(d) = berth.podman.details(bytes(
+        "{\"Id\":\"a\",\"ImageName\":\"docker.io/library/alpine:3\",\"Path\":\"sh\",\"Args\":[\"-c\",\"x\"],\"Dependencies\":[\"b\"],\"Mounts\":[{\"Type\":\"volume\",\"Name\":\"data\",\"Source\":\"/v/data\",\"Destination\":\"/data\",\"RW\":true},{\"Type\":\"bind\",\"Source\":\"/src\",\"Destination\":\"/app\",\"RW\":false}],\"Config\":{\"Env\":[\"B=2\",\"A=x=y\",\"C\"],\"WorkingDir\":\"/w\",\"User\":\"\"},\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"always\"}},\"NetworkSettings\":{\"Networks\":{\"net\":{\"IPAddress\":\"10.0.0.2\"}}},\"State\":{\"Running\":true,\"ExitCode\":0,\"Health\":{\"Status\":\"starting\"}}}"
+    )) else {
+        assert false
+        return
+    }
+    assert d.command == ["sh", "-c", "x"]
+    assert d.env == [("A", "x=y"), ("B", "2"), ("C", "")]
+    assert d.mounts[0].volume == "data" && d.mounts[1].volume == "" && !d.mounts[1].writes
+    assert d.health == "starting" && d.needs.len() == 1 && d.restart == "always"
+    // Little is said of a container that was never started.
+    assert berth.podman.details(
+        bytes("{\"Id\":\"a\",\"Mounts\":null,\"Config\":{\"Env\":null},\"State\":{}}")
+    ) is .Some(_)
+    assert berth.podman.details(bytes("nonsense")) is .None
+}
+
+test "secrets are known by name and by look" {
+    for (n, v) in [("DB_PASSWORD", "x"), ("api_key", "x"), ("URL", "postgres://me:pw@db/x")] {
+        assert berth.podman.secret(n, v)
+    }
+    for (n, v) in [("PATH", "/bin"), ("URL", "http://db:80/a@b"), ("DB_PASSWORD", "")] {
+        assert !berth.podman.secret(n, v)
+    }
+}
+
+test "a shell opens here or through ssh" {
+    let near = berth.away.shell_in("", "abc")
+    assert near[0] == "podman" && near[1] == "exec" && near[2] == "-it" && near[3] == "abc"
+    let far = berth.away.shell_in("attic", "abc")
+    assert far[0] == "ssh" && far[1] == "-t" && far[2] == "--" && far[3] == "attic"
+    assert far[4].starts_with("'podman' 'exec' '-it' 'abc' 'sh' '-c' 'command -v bash")
+}
+
+test "a folder with any name stays one word" {
+    let far = berth.away.compose_up("attic", "/home/you/it's; rm -rf x")
+    assert far[4].starts_with("cd '/home/you/it'\\''s; rm -rf x' && 'sh' '-c' ")
+}
+
+test "a short peak is not lost, and a gap stays one" {
+    let past: Vec<berth.app.Point> = [
+        berth.app.Point { at: 1000, cpu: 5.0 }, berth.app.Point { at: 1400, cpu: 90.0 },
+        berth.app.Point { at: 1900, cpu: 7.0 }, berth.app.Point { at: 80000, cpu: 4.0 }
+    ]
+    let got = berth.app.steps(past, 0, 100000, 100) { x => x.cpu }
+    assert got[1] == 90.0 && got[0] < 0.0 && got[40] < 0.0 && got[80] == 4.0
+}

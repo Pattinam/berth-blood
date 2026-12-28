@@ -1,0 +1,283 @@
+/// What berth itself uses: its share of the processor, memory and the graphics card, as `top` and
+/// `nvtop` would tell it, and how quickly it answers. The kernel tells it for this process under
+/// `/proc/self`.
+namespace berth.own
+
+/// How often it is read while nobody looks, and while somebody does, in nanoseconds.
+const SELDOM: u64 = 10_000_000_000
+const OFTEN: u64 = 1_000_000_000
+/// So much of the past is kept, in milliseconds.
+pub const PAST: i64 = 300_000
+
+/// What one engine of the graphics card did for berth: how long it was busy, and out of how much:
+/// nanoseconds (then `of` is 0), or cycles, which have a count of their own. Of how many of its
+/// kind.
+@derive(Eq)
+pub struct Engine { pub name: str, pub busy: u64 = 0, pub of: u64 = 0, pub many: u64 = 1 }
+
+/// What the graphics card's driver tells of one process.
+pub struct Card { pub driver: str, pub memory: u64 = 0, pub engines: Vec<Engine> = [] }
+
+/// One look at the process. What only grows is told as it stands.
+pub struct Look {
+    /// Milliseconds since 1970.
+    pub at: i64 = 0
+    /// Processor time in all, in nanoseconds: of the threads there are, finely, and in ticks of all
+    /// there ever were.
+    pub fine: u64 = 0
+    pub cpu: u64 = 0
+    /// Memory as `top` shows it, the most it ever was, and what of it other programs share.
+    pub memory: u64 = 0
+    pub most: u64 = 0
+    pub shared: u64 = 0
+    pub threads: u64 = 0
+    pub files: u64 = 0
+    pub card: Option<Card> = .None
+    /// The SSH programs that berth has started for other computers.
+    pub ssh: u64 = 0
+    pub ssh_memory: u64 = 0
+    pub ssh_cpu: u64 = 0
+}
+
+/// What happened between two looks, in percent; below 0: not known.
+@derive(Copy)
+pub struct Share { pub cpu: f32 = 0.0, pub card: f32 = -1.0, pub ssh: f32 = 0.0 }
+
+priv fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+pub fn Look.since(l: Look, was: Look) -> Option<Share> {
+    let long = (l.at - was.at).to_f64() * 1_000_000.0
+    if long < 50_000_000.0 { return .None }
+    let part = [less(l.fine, was.fine), less(l.ssh_cpu, was.ssh_cpu)]
+    let card: f32 = -1.0
+    if l.card is .Some(a) { if was.card is .Some(b) { card = a.since(b, long) } }
+    .Some(Share {
+        cpu: (part[0].to_f64() / long * 100.0).to_f32()
+        card
+        ssh: (part[1].to_f64() / long * 100.0).to_f32()
+    })
+}
+
+/// Its busiest engine, as `nvtop` does: drawing and copying go on at the same time.
+priv fn Card.since(c: Card, was: Card, long: f64) -> f32 {
+    let most: f64 = 0.0
+    for e in c.engines {
+        for b in was.engines {
+            if b.name != e.name || e.busy < b.busy { continue }
+            let of = if e.of > 0 || b.of > 0 { less(e.of, b.of).to_f64() } else { long }
+            if of > 0.0 {
+                most = std.num.max(most, std.num.min(
+                    (e.busy - b.busy).to_f64() / of / std.num.max(e.many, 1).to_f64() * 100.0,
+                    100.0,
+                ))
+            }
+        }
+    }
+    most.to_f32()
+}
+
+/// `123`, `123 KiB` or `123 MiB`; 0 if it is none of them.
+priv fn size(text: str) -> u64 {
+    let words = [w.clone() for w in text.trim().split(" ") if !w.is_empty()]
+    if words.is_empty() { return 0 }
+    let n = std.num.parse_u64(words[0]) ?? 0
+    if words.len() == 1 {
+        n
+    } else if words[1] == "KiB" || words[1] == "kB" {
+        n * 1024
+    } else if words[1] == "MiB" {
+        n * 1048576
+    } else {
+        0
+    }
+}
+
+/// What stands after `name:` in what the kernel writes; empty if it does not.
+priv fn after(text: str, name: str) -> str {
+    for l in text.split("\n") {
+        if l.starts_with(name) && l[name.len()..].starts_with(":") {
+            return l[name.len() + 1..].trim().clone()
+        }
+    }
+    ""
+}
+
+/// The place of an engine in the list, which it gets if it has none.
+priv fn Card.engine(mut c: Card, name: str) -> u64 {
+    for i in 0..c.engines.len() { if c.engines[i].name == name { return i } }
+    c.engines.push(Engine { name: name.clone() })
+    c.engines.len() - 1
+}
+
+/// The graphics card's part, from the open files that are a card. One client may be open under
+/// several numbers and counts once. Drivers that do not tell this (NVIDIA's own) give none.
+/// https://docs.kernel.org/gpu/drm-usage-stats.html
+pub fn card(files: Vec<str>) -> Option<Card> {
+    let all = Card { driver: "" }
+    let seen: Vec<str> = []
+    let told = false
+    for text in files {
+        let driver = after(text, "drm-driver")
+        let client = "${after(text, "drm-pdev")} ${after(text, "drm-client-id")}"
+        if driver.is_empty() || seen.contains(client) { continue }
+        seen.push(move client)
+        all.driver = move driver
+        // Newer kernels say what is really there, older ones only one figure for each kind.
+        let (there, plain, newer) = (0u64, 0u64, false)
+        for l in text.split("\n") {
+            let at = l.find(":") ?? continue
+            let (name, value) = (l[..at].clone(), l[at + 1..].trim().clone())
+            if name.starts_with("drm-engine-capacity-") {
+                let i = all.engine(name[20..].clone())
+                all.engines[i].many = std.num.max(size(value), 1)
+            } else if name.starts_with("drm-engine-") {
+                let i = all.engine(name[11..].clone())
+                if value.ends_with(" ns") {
+                    all.engines[i].busy += std.num.parse_u64(value[..value.len() - 3].trim()) ?? 0
+                    told = true
+                }
+            } else if name.starts_with("drm-total-cycles-") {
+                let i = all.engine(name[17..].clone())
+                all.engines[i].of = std.num.max(all.engines[i].of, size(value))
+            } else if name.starts_with("drm-cycles-") {
+                let i = all.engine(name[11..].clone())
+                all.engines[i].busy += size(value)
+                told = true
+            } else if name.starts_with("drm-resident-") {
+                there += size(value)
+                newer = true
+            } else if name.starts_with("drm-memory-") { plain += size(value) }
+        }
+        all.memory += if newer { there } else { plain }
+    }
+    if told { .Some(move all) } else { .None }
+}
+
+/// Processor time from `/proc/N/stat`, in nanoseconds. The name in it may hold anything.
+pub fn ticks(stat: str) -> u64 {
+    let end: u64 = 0
+    for i in 0..stat.len() { if stat.byte(i) == ')' { end = i } }
+    if end == 0 { return 0 }
+    let words = [w.clone() for w in stat[end + 1..].trim().split(" ") if !w.is_empty()]
+    if words.len() < 13 { return 0 }
+    // The kernel tells it in hundredths of a second, whatever its own clock is.
+    ((std.num.parse_u64(words[11]) ?? 0) + (std.num.parse_u64(words[12]) ?? 0)) * 10_000_000
+}
+
+/// None where the system does not tell. `close`: what takes the kernel longer to add up, too.
+pub fn look(now_ms: i64, close: bool) -> Option<Look> needs { std.sys.Fs } {
+    let status = std.sys.Fs.read_text("/proc/self/status") ?? return .None
+    let l = Look {
+        at: now_ms
+        memory: size(after(status, "VmRSS"))
+        most: size(after(status, "VmHWM"))
+        threads: size(after(status, "Threads"))
+    }
+    l.cpu = ticks(std.sys.Fs.read_text("/proc/self/stat") ?? "")
+    if close {
+        let maps = std.sys.Fs.read_text("/proc/self/smaps_rollup") ?? ""
+        l.shared = size(after(maps, "Shared_Clean")) + size(after(maps, "Shared_Dirty"))
+    }
+    let cards: Vec<str> = []
+    for f in std.sys.Fs.list("/proc/self/fd") ?? Vec.new() {
+        l.files += 1
+        if (std.sys.Fs.read_link("/proc/self/fd/${f.name}") ?? "").starts_with("/dev/dri") {
+            cards.push(std.sys.Fs.read_text("/proc/self/fdinfo/${f.name}") ?? "")
+        }
+    }
+    l.card = card(cards)
+    for t in std.sys.Fs.list("/proc/self/task") ?? Vec.new() {
+        let words = (std.sys.Fs.read_text("/proc/self/task/${t.name}/schedstat") ?? "").split(" ")
+        l.fine += std.num.parse_u64(words[0].trim()) ?? 0
+        for id in (std.sys.Fs.read_text("/proc/self/task/${t.name}/children") ?? "").split(" ") {
+            let id = id.trim().clone()
+            if id.is_empty() || (std.sys.Fs.read_text("/proc/$id/comm") ?? "").trim() != "ssh" {
+                continue
+            }
+            l.ssh += 1
+            l.ssh_memory += size(after(std.sys.Fs.read_text("/proc/$id/status") ?? "", "VmRSS"))
+            l.ssh_cpu += ticks(std.sys.Fs.read_text("/proc/$id/stat") ?? "")
+        }
+    }
+    .Some(move l)
+}
+
+/// All that is known of berth itself.
+pub struct Own {
+    pub look: Option<Look> = .None
+    pub share: Option<Share> = .None
+    /// `came` is the graphics card in percent, `went` the time from a key to its picture in ms.
+    pub past: Vec<berth.app.Point> = []
+    /// Computer, and how long Podman took for an answer, in nanoseconds; 0 if it gave none.
+    pub pings: Vec<(str, u64)> = []
+    /// How long the last answers to keys and clicks took, in microseconds, and the slowest of all.
+    answers: Vec<u64> = []
+    pub slowest: u64 = 0
+    /// The same of laying out a picture, and how many there were.
+    draws: Vec<u64> = []
+    pub drawn: u64 = 0
+    /// When the program began, and how long its first picture took, in microseconds.
+    pub begun: u64 = 0
+    pub first: u64 = 0
+    next: u64 = 0
+}
+
+/// So many of the last are kept.
+const KEPT: u64 = 512
+
+priv fn put(mut all: Vec<u64>, x: u64) {
+    if all.len() >= KEPT { let _ = all.remove(0) ?? 0 }
+    all.push(x)
+}
+
+/// So many in a hundred of them are not above it.
+pub fn within(all: Vec<u64>, part: u64) -> u64 {
+    if all.is_empty() { return 0 }
+    let some = all.clone()
+    some.sort()
+    some[std.num.min(some.len() * part / 100, some.len() - 1)]
+}
+
+pub fn Own.new() -> Own { Own {} }
+pub fn Own.answered(mut o: Own, us: u64) {
+    put(mut o.answers, us)
+    o.slowest = std.num.max(o.slowest, us)
+}
+pub fn Own.drew(mut o: Own, us: u64) {
+    put(mut o.draws, us)
+    o.drawn += 1
+}
+/// Half of the last answers came within the first, 99 in 100 within the second.
+pub fn Own.quick(o: Own) -> (u64, u64) { (within(o.answers, 50), within(o.answers, 99)) }
+pub fn Own.drawing(o: Own) -> u64 { within(o.draws, 50) }
+
+pub fn Own.ponged(mut o: Own, key: str, took: u64) {
+    o.pings.retain { x => x.0 != key }
+    o.pings.push((key.clone(), took))
+}
+
+pub fn Own.take(mut o: Own, move l: Look) {
+    if o.look is .Some(was) { if l.since(was) is .Some(x) { o.share = .Some(x) } }
+    if o.share is .Some(x) {
+        o.past.push(berth.app.Point {
+            at: l.at
+            cpu: x.cpu
+            memory: l.memory
+            came: std.num.max(x.card, 0.0)
+            went: o.quick().0.to_f32() / 1000.0
+        })
+    }
+    while o.past.len() > 0 && o.past[0].at < l.at - PAST - 60_000 {
+        let _ = o.past.remove(0) ?? break
+    }
+    o.look = .Some(move l)
+}
+
+/// Looks if it is time. Whether it did.
+pub fn Own.tend(mut o: Own, now: u64, wall_ms: i64, watched: bool) -> bool needs { std.sys.Fs } {
+    if watched && o.next > now + OFTEN { o.next = now }
+    if now < o.next { return false }
+    o.next = now + (if watched { OFTEN } else { SELDOM })
+    if look(wall_ms, watched) is .Some(l) { o.take(l.clone()) }
+    true
+}

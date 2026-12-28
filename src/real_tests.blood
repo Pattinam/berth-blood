@@ -1,0 +1,111 @@
+/// Against a real Podman, but never yours: only with the one of `tools/test-podman.sh`, which goes
+/// away again. Without it these tests do nothing.
+///
+///   tools/test-podman.sh tools/blood-local.sh test berth.real_tests
+namespace berth.real_tests
+
+/// One question, and its whole answer.
+priv fn ask(
+    socket: str, how: str, path: str,
+) -> berth.call.Answer needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let w = berth.http.send(socket, how, "${berth.podman.API}$path")
+    if w.raw < 0 { return berth.call.refused("no socket") }
+    let until = std.sys.Clock.now() + 30_000_000_000
+    while !w.over && std.sys.Clock.now() < until {
+        w.pump()
+        if !w.over { std.sys.Clock.sleep(std.time.millis(5)) }
+    }
+    berth.http.close(w.raw)
+    if !w.over { return berth.call.refused("too long") }
+    berth.call.answer(w.status, w.broken, w.body)
+}
+
+priv fn listed(
+    socket: str
+) -> Vec<berth.podman.Container> needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    berth.podman.containers(ask(socket, "GET", "/containers/json?all=true").body) ?? Vec.new()
+}
+
+/// Does it to all whose name begins so; says what happened, as `name:phase`.
+priv fn does(
+    socket: str, what: berth.act.What, start: str,
+) -> Vec<str> needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let all = [c.clone() for c in listed(socket) if c.name.starts_with(start)]
+    let r = berth.act.Run.new(1, "", what, [c.id.clone() for c in all])
+    let out: Vec<str> = []
+    let until = std.sys.Clock.now() + 60_000_000_000
+    while !r.over && std.sys.Clock.now() < until {
+        let calls: Vec<berth.call.Call> = []
+        let steps: Vec<berth.act.Step> = []
+        r.go(std.sys.Clock.now(), mut calls, mut steps)
+        for c in calls {
+            if c.to is .Job { who, .. } {
+                r.heard(who, ask(socket, c.how, c.path), std.sys.Clock.now(), mut steps)
+            }
+        }
+        for x in steps {
+            let (id, word) = match x {
+                .Phase { id, phase } => (id.clone(), match phase {
+                    .Starting => "starting"
+                    .Stopping => "stopping"
+                    .Deleting => "deleting"
+                    .Ready { .. } => "ready"
+                    .Still => "still"
+                    .Waits { .. } => "waits"
+                })
+                .Failed { id, why } => (id.clone(), "failed $why")
+                .Over => ("", "over")
+            }
+            for c in all { if c.id == id { out.push("${c.name}:$word") } }
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    assert r.over
+    out
+}
+
+priv fn at(all: Vec<str>, what: str) -> u64 {
+    for i in 0..all.len() { if all[i] == what { return i } }
+    assert false
+    0
+}
+
+priv fn running(socket: str, start: str) -> u64 needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let n: u64 = 0
+    for c in listed(socket) { if c.name.starts_with(start) && c.state is .Running { n += 1 } }
+    n
+}
+
+@timeout(secs: 120)
+test "a real project starts in order and stops in reverse" {
+    provide { std.sys.Host } {
+        let .Some(socket) = std.sys.Env.var("BERTH_TEST_SOCKET") else { return }
+        let did = does(socket, .Start, "orchard-")
+        assert at(did, "orchard-db:ready") < at(did, "orchard-api:starting")
+        assert at(did, "orchard-api:ready") < at(did, "orchard-web:starting")
+        assert running(socket, "orchard-") == 3
+
+        let did = does(socket, .Stop, "orchard-")
+        assert at(did, "orchard-web:still") < at(did, "orchard-api:stopping")
+        assert at(did, "orchard-api:still") < at(did, "orchard-db:stopping")
+        assert running(socket, "orchard-") == 0
+
+        let failed = false
+        for x in does(socket, .Start, "kiln-broken") { if x.contains("error 3") { failed = true } }
+        assert failed
+        let _ = does(socket, .Pause, "kiln-fan")
+        assert running(socket, "kiln-fan") == 0
+        let _ = does(socket, .Resume, "kiln-fan")
+        let _ = does(socket, .Restart, "kiln-fan")
+        assert running(socket, "kiln-fan") == 1
+        let _ = does(socket, .Delete, "kiln-fan")
+        let _ = does(socket, .Delete, "orchard-")
+        for c in listed(socket) { assert !c.name.starts_with("orchard-") && c.name != "kiln-fan" }
+        // The data stays.
+        let there = false
+        for v in berth.podman.volumes(ask(socket, "GET", "/volumes/json").body) ?? Vec.new() {
+            if v.name == "orchard_data" { there = true }
+        }
+        assert there
+    }
+}

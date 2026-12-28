@@ -31,34 +31,56 @@ pub struct Plan {
     /// One box, in MB.
     pub unit: u64
     pub wide: f32
+    /// What runs comes first. There may be more than there is room for: the deck slides.
     pub stacks: Vec<Stack>
-    /// Projects there was no room for.
-    pub out: u64
+}
+
+/// Seen with stack `first` at the left edge, is this one whole?
+priv fn Plan.whole(p: Plan, first: u64, i: u64, width: f32) -> bool {
+    i == first || i > first && p.stacks[i].x + p.stacks[i].room - p.stacks[first].x <= width
+}
+
+/// So many of the stacks are not seen whole at the right, and which is the first of them.
+pub fn Plan.hidden(p: Plan, first: u64, width: f32) -> (u64, u64) {
+    for i in first..p.stacks.len() {
+        if !p.whole(first, i, width) { return (p.stacks.len() - i, i) }
+    }
+    (0, p.stacks.len())
+}
+
+/// Slid as little as possible, so that stack `i` is seen whole.
+pub fn Plan.reveal(p: Plan, first: u64, i: u64, width: f32) -> u64 {
+    if p.stacks.is_empty() { return 0 }
+    let at = std.num.min(first, p.stacks.len() - 1)
+    if i < at { return i }
+    while !p.whole(at, i, width) { at += 1 }
+    // No room is left empty at the right while there are more at the left.
+    let last = p.stacks.len() - 1
+    while at > 0 && p.whole(at - 1, last, width) && p.whole(at - 1, i, width) { at -= 1 }
+    at
 }
 
 pub fn boxes(bytes: u64, unit: u64) -> u64 {
     std.num.max((bytes + unit * MB / 2) / (unit * MB), 1u64)
 }
 
-/// The largest boxes with which all that runs fits into `width`; then as many of the stopped
-/// projects as there is still room for. `unit`: one box in MB, or 0 to find it.
+/// The largest boxes with which all that runs fits into `width`; the stopped projects come after
+/// it. `unit`: one box in MB, or 0 to find it.
 pub fn plan(piles: Vec<Pile>, width: f32, unit: u64) -> Plan {
     let units: Vec<u64> = if unit > 0 { [unit] } else { [32, 64, 128, 256, 512, 1024] }
-    let live: u64 = 0
-    for p in piles { if p.live { live += 1 } }
-    let best = lay(piles, width, units[0], 36.0)
+    let best = lay(piles, units[0], 36.0)
     for u in units {
         for wide in [36.0f32, 30.0, 24.0] {
-            best = lay(piles, width, u, wide)
-            let n: u64 = 0
-            for s in best.stacks { if piles[s.of].live { n += 1 } }
-            if n == live { return best }
+            best = lay(piles, u, wide)
+            let fits = true
+            for s in best.stacks { if piles[s.of].live && s.x + s.room > width { fits = false } }
+            if fits { return best }
         }
     }
     best
 }
 
-priv fn lay(piles: Vec<Pile>, width: f32, unit: u64, wide: f32) -> Plan {
+priv fn lay(piles: Vec<Pile>, unit: u64, wide: f32) -> Plan {
     let x: f32 = 0.0
     let stacks: Vec<Stack> = []
     for live in [true, false] {
@@ -70,13 +92,11 @@ priv fn lay(piles: Vec<Pile>, width: f32, unit: u64, wide: f32) -> Plan {
             }
             let covered = ((cells.len() + ROWS - 1) / ROWS).to_f32() * wide
             let room = std.num.max(covered, piles[of].words)
-            if x + room > width { continue }
             stacks.push(Stack { of, x, room, wide: covered, cells: move cells })
             x += room + BETWEEN
         }
     }
-    let out = piles.len() - stacks.len()
-    Plan { unit, wide, stacks: move stacks, out }
+    Plan { unit, wide, stacks: move stacks }
 }
 
 /// The container of a box; -1 where there is none.

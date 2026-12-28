@@ -22,7 +22,16 @@ pub enum News {
     Said { who: u64, all: Vec<berth.podman.Said> }
 }
 
-priv struct Log { who: u64, wire: berth.http.Wire, cutter: berth.podman.Cutter }
+priv struct Log {
+    who: u64
+    id: str
+    wire: berth.http.Wire
+    cutter: berth.podman.Cutter
+    /// So many lines to begin with, if new ones are wanted too.
+    follow: u64 = 0
+    /// Why Podman would not follow it.
+    why: str = ""
+}
 
 /// What is asked of `berth.ssh`, and how far it is.
 @derive(Copy, Eq)
@@ -55,6 +64,8 @@ pub struct Feed {
     /// get the number of one that is watched: they are closed two turns later.
     priv grave: Vec<(i32, u64)> = []
     priv turns: u64 = 0
+    /// The time by the wall, in milliseconds.
+    pub wall: i64 = 0
 }
 
 const MS: u64 = 1_000_000
@@ -109,18 +120,46 @@ pub fn Feed.end_logs(mut f: Feed) {
     f.logs = []
 }
 
+/// Reads one log and, if `last` is not 0, what is added to it.
+priv fn Feed.read_log(
+    mut f: Feed, who: u64, id: str, how: str, last: u64, why: str,
+) needs { std.sys.Unix, std.sys.Net } {
+    let wire = berth.http.ask(
+        f.socket,
+        "${berth.podman.API}/containers/${berth.http.part(id)}/logs?stdout=true&stderr=true&timestamps=true&$how",
+    )
+    if wire.raw >= 0 {
+        f.logs.push(Log {
+            who
+            id: id.clone()
+            wire: move wire
+            cutter: berth.podman.Cutter.new()
+            follow: last
+            why: why.clone()
+        })
+    }
+}
+
 /// Follows the logs of some containers, as they are written.
 pub fn Feed.follow(mut f: Feed, ids: Vec<str>, last: u64) needs { std.sys.Unix, std.sys.Net } {
     f.end_logs()
     if f.socket.is_empty() { return }
-    for i in 0..ids.len() {
-        let path = "${berth.podman.API}/containers/${ids[i]}/logs?follow=true&stdout=true&stderr=true&timestamps=true&tail=$last"
-        let wire = berth.http.ask(f.socket, path)
-        if wire.raw >= 0 {
-            f.logs.push(Log { who: i, wire: move wire, cutter: berth.podman.Cutter.new() })
-        }
+    for i in 0..ids.len() { f.read_log(i, ids[i], "follow=true&tail=$last", last, "") }
+}
+
+/// What one container wrote between two moments, in milliseconds since 1970. Podman goes by whole
+/// seconds.
+pub fn Feed.between(
+    mut f: Feed, who: u64, id: str, from: i64, to: i64,
+) needs { std.sys.Unix, std.sys.Net } {
+    f.end_logs()
+    if !f.socket.is_empty() {
+        f.read_log(who, id, "since=${from / 1000}&until=${to / 1000 + 1}&tail=5000", 0, "")
     }
 }
+
+/// A socket that is done with.
+pub fn Feed.done_with(mut f: Feed, raw: i32) { if raw >= 0 { f.grave.push((raw, f.turns)) } }
 
 priv fn Feed.lose(mut f: Feed, why: str, now: u64, mut news: Vec<News>) {
     f.drop_all()
@@ -219,11 +258,37 @@ pub fn Feed.turn(
         if !all.is_empty() { news.push(.Said { who: f.logs[i].who, all: move all }) }
         if over || f.logs[i].cutter.broken {
             f.grave.push((f.logs[i].wire.raw, f.turns))
-            let _ = f.logs.remove(i) ?? continue
+            let l = f.logs.remove(i) ?? continue
+            f.log_ended(l, good, mut news)
         } else {
             i += 1
         }
     }
+}
+
+/// Podman can not follow every kind of log. What was written until now it has all the same.
+priv fn Feed.log_ended(
+    mut f: Feed, l: Log, good: bool, mut news: Vec<News>,
+) needs { std.sys.Unix, std.sys.Net } {
+    let why = if good || l.wire.status == 0 {
+        ""
+    } else {
+        berth.call.answer(l.wire.status, false, l.wire.body).why
+    }
+    if l.why.is_empty() {
+        if why.is_empty() || l.follow == 0 || why.contains("no such container") { return }
+        f.read_log(l.who, l.id, "follow=false&tail=${l.follow}", 0, why)
+        return
+    }
+    let more = if good {
+        "berth shows no new lines here: "
+    } else {
+        "berth can not read this log: "
+    }
+    news.push(.Said {
+        who: l.who
+        all: [berth.podman.Said { at: f.wall, text: "$more${berth.act.plainly(l.why)}" }]
+    })
 }
 
 priv fn Feed.listed(mut f: Feed, now: u64, mut news: Vec<News>) {

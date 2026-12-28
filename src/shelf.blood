@@ -1,0 +1,520 @@
+/// The disk: images and volumes, which of them are free, deleting them and saving copies.
+namespace berth.app
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Images, Volumes }
+
+@derive(Copy, Eq, Show)
+pub enum Page { Projects, Store { kind: Kind } }
+
+/// How far the reading of a computer's disk is.
+@derive(Eq)
+pub enum Read { No, Known, Failed { why: str } }
+
+/// What lies on the disk of a computer.
+pub struct Stores {
+    pub read: Read = .No
+    pub images: Vec<berth.podman.Image> = []
+    pub volumes: Vec<berth.podman.Volume> = []
+    /// Known a moment after the lists; until Podman has counted anew, what it said last time.
+    pub disk: Option<berth.podman.Disk> = .None
+    /// One reading at a time: sizes take Podman a second or more. What changed meanwhile is read
+    /// after it.
+    reading: bool = false
+    again: bool = false
+    got_images: bool = false
+    got_volumes: bool = false
+    /// So many details of containers are still to come: they say who has which volume.
+    details: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Place {
+    InUse
+    /// Only stopped containers have it.
+    Stopped
+    Nobodys
+}
+
+pub struct Row {
+    pub id: str
+    pub name: str
+    /// What Podman has to be asked to delete, for all of it to go.
+    pub names: Vec<str>
+    pub nameless: bool
+    pub whose: str
+    /// -1: not known yet.
+    pub size: i64 = -1
+    /// How much its end would free, where that is not its size.
+    pub frees: i64 = -1
+    pub made: i64 = 0
+    pub place: Place
+    /// It may hold a database.
+    pub mind: bool = false
+}
+
+priv struct Dropping {
+    key: str
+    kind: Kind
+    /// Those of this round that are still to be asked for, the first being asked for now.
+    todo: Vec<str>
+    left: Vec<(str, str)> = []
+    gone: u64 = 0
+    /// So many went in this round.
+    went: u64 = 0
+}
+
+priv struct Copying {
+    key: str
+    names: Vec<str>
+    at: u64 = 0
+    saved: u64 = 0
+    folder: str
+    trouble: str = ""
+}
+
+// ---- reading ------------------------------------------------------------------------------------
+
+pub fn App.ask_for(mut s: App, i: u64, path: str, move to: berth.call.For) {
+    s.calls.push(berth.call.Call { key: s.sites[i].key.clone(), path: path.clone(), to: move to })
+}
+
+/// Looks closely at containers, once for each time one was started.
+fn App.look_at(mut s: App, i: u64, all: Vec<(str, i64)>) {
+    for c in all {
+        if s.sites[i].looked.get_view(c.0) is .Some(t) && t == c.1 { continue }
+        s.sites[i].looked.insert(c.0.clone(), c.1)
+        s.sites[i].stores.details += 1
+        s.ask_for(i, "/containers/${berth.http.part(c.0)}/json", .Details { id: c.0.clone() })
+    }
+}
+
+/// Reads what lies on the disk of the computer that is looked at, while something shows it.
+/// `anew`: also if it is being read already.
+pub fn App.read_stores(mut s: App, anew: bool) {
+    let i = s.at
+    if s.page is .Projects && !s.drawer || !(s.sites[i].feed.link is .Up) { return }
+    if s.sites[i].stores.reading {
+        if anew { s.sites[i].stores.again = true }
+        return
+    }
+    s.sites[i].stores.reading = true
+    s.sites[i].stores.got_images = false
+    s.sites[i].stores.got_volumes = false
+    s.ask_for(i, "/images/json", .Images)
+    s.ask_for(i, "/volumes/json", .Volumes)
+    let all: Vec<(str, i64)> = []
+    for p in s.sites[i].projects { for c in p.boxes { all.push((c.id.clone(), c.started)) } }
+    s.look_at(i, all)
+}
+
+/// Looks closely at the containers of the project whose container is open.
+pub fn App.look_closely(mut s: App) {
+    if !s.drawer || !(s.sites[s.at].feed.link is .Up) { return }
+    let all: Vec<(str, i64)> = []
+    if s.sites[s.at].at() is .Some(p) {
+        for c in s.sites[s.at].projects[p].boxes { all.push((c.id.clone(), c.started)) }
+    }
+    s.look_at(s.at, all)
+    // How big its volumes are.
+    if s.sites[s.at].stores.read is .No { s.read_stores(false) }
+}
+
+fn App.detailed(mut s: App, i: u64, id: str, a: berth.call.Answer) {
+    s.sites[i].stores.details = std.num.max(s.sites[i].stores.details, 1) - 1
+    // One that has gone meanwhile has nothing.
+    let got: Option<berth.podman.Details> = if a.good {
+        berth.podman.details(a.body)
+    } else {
+        .None
+    }
+    if move got is .Some(d) {
+        s.sites[i].details.insert(id.clone(), move d)
+    } else {
+        let _ = s.sites[i].looked.remove(id)
+    }
+    s.lists_read(i)
+}
+
+fn App.stored(mut s: App, i: u64, what: berth.call.For, a: berth.call.Answer) {
+    let bad = false
+    match what {
+        .Images => if a.good && berth.podman.images(a.body) is .Some(all) {
+            s.sites[i].stores.images = all.clone()
+            s.sites[i].stores.got_images = true
+        } else { bad = true }
+        .Volumes => if a.good && berth.podman.volumes(a.body) is .Some(all) {
+            s.sites[i].stores.volumes = all.clone()
+            s.sites[i].stores.got_volumes = true
+        } else { bad = true }
+        _ => {
+            if a.good && berth.podman.disk(a.body) is .Some(d) {
+                s.sites[i].stores.disk = .Some(d.clone())
+            }
+            s.all_read(i)
+        }
+    }
+    if bad && s.sites[i].stores.reading {
+        let why = if a.why.is_empty() {
+            "Podman gave an answer berth does not know"
+        } else {
+            a.why.clone()
+        }
+        s.sites[i].stores.read = .Failed { why: move why }
+        s.all_read(i)
+    }
+    s.lists_read(i)
+}
+
+/// All lists are there: what is free can be told, and the sizes are asked for.
+fn App.lists_read(mut s: App, i: u64) {
+    let t = s.sites[i].stores.reading && s.sites[i].stores.got_images
+        && s.sites[i].stores.got_volumes && s.sites[i].stores.details == 0
+    if !t { return }
+    s.sites[i].stores.got_images = false
+    s.sites[i].stores.read = .Known
+    s.ask_for(i, "/system/df", .Disk)
+}
+
+fn App.all_read(mut s: App, i: u64) {
+    s.sites[i].stores.reading = false
+    if s.sites[i].stores.again && i == s.at {
+        s.sites[i].stores.again = false
+        s.read_stores(false)
+    }
+}
+
+// ---- the rows -----------------------------------------------------------------------------------
+
+/// `mongo:9` of `docker.io/library/mongo:9`; other places keep their name.
+priv fn tidy(name: str) -> str {
+    for lead in ["docker.io/library/", "docker.io/", "localhost/"] {
+        if name.starts_with(lead) { return name[lead.len()..].clone() }
+    }
+    name.clone()
+}
+
+/// Whose it is, by the containers that have it.
+priv struct Users {
+    projects: Vec<str> = [], up: bool = false, any: bool = false, data: bool = false
+}
+
+priv fn Users.add(mut u: Users, project: str, c: berth.podman.Container) {
+    u.any = true
+    if !(c.state is .Stopped) { u.up = true }
+    if berth.words.database(c.image) { u.data = true }
+    if !u.projects.contains(project) {
+        u.projects.push(project.clone())
+        u.projects.sort_by { (a: str, b: str) -> std.Ordering => a.cmp(b) }
+    }
+}
+
+priv fn Users.place(u: Users) -> Place {
+    if !u.any { .Nobodys } else if u.up { .InUse } else { .Stopped }
+}
+
+/// The rows of a page, the largest first.
+pub fn Site.rows(s: Site, kind: Kind) -> Vec<Row> {
+    let out: Vec<Row> = []
+    if kind is .Images {
+        for i in s.stores.images {
+            let u = Users {}
+            for p in s.projects { for c in p.boxes { if c.image_id == i.id { u.add(p.name, c) } } }
+            // Podman counts containers that berth does not show, such as a build's.
+            let other = !u.any && i.used > 0
+            let nameless = i.names.is_empty()
+            let name = if nameless {
+                berth.words.short(i.id)
+            } else if i.names.len() == 1 {
+                tidy(i.names[0])
+            } else {
+                "${tidy(i.names[0])} +${i.names.len() - 1}"
+            }
+            let frees: i64 = if s.stores.disk is .Some(d) && d.own.get_view(i.id) is .Some(b) {
+                b.to_i64()
+            } else {
+                -1
+            }
+            out.push(Row {
+                id: i.id.clone(), name: move name, nameless
+                names: if nameless { [i.id.clone()] } else { i.names.clone() }
+                whose: if other { "another container" } else { std.text.join(u.projects, ", ") }
+                size: i.size.to_i64(), frees, made: i.made
+                place: if other { .Stopped } else { u.place() }
+            })
+        }
+    } else {
+        for x in s.stores.volumes {
+            let u = Users {}
+            for p in s.projects { for c in p.boxes { if s.details.get_view(c.id) is .Some(d) {
+                for m in d.mounts { if m.volume == x.name {
+                    u.add(p.name, c)
+                    break
+                } }
+            } } }
+            let size: i64 = if s.stores.disk is .Some(d) && d.volumes.get_view(x.name) is .Some(b) {
+                b.to_i64()
+            } else {
+                -1
+            }
+            out.push(Row {
+                id: x.name.clone(), name: berth.words.short(x.name),
+                nameless: berth.words.number(x.name), names: [x.name.clone()]
+                whose: if u.any { std.text.join(u.projects, ", ") } else { x.project.clone() }
+                size, made: x.made, place: u.place(), mind: u.data || berth.words.database(x.name)
+            })
+        }
+    }
+    out.sort_by {
+        (a: Row, b: Row) -> std.Ordering => if a.size == b.size {
+            a.name.cmp(b.name)
+        } else {
+            b.size.cmp(a.size)
+        }
+    }
+    out
+}
+
+/// What the page lists, as the search has it.
+pub fn App.shelf(s: App) -> Vec<Row> {
+    let .Store { kind } = s.page else { return [] }
+    if !(s.sites[s.at].stores.read is .Known) { return [] }
+    let q = berth.words.small(s.shelf_query.value.trim())
+    let out: Vec<Row> = []
+    for r in s.sites[s.at].rows(kind) {
+        let has = q.is_empty() || berth.words.small(r.name).contains(q)
+            || berth.words.small(r.whose).contains(q)
+        for n in r.names { if !has && berth.words.small(n).contains(q) { has = true } }
+        if has { out.push(r.clone()) }
+    }
+    out
+}
+
+pub const SHELF_ROW: f32 = 37.0
+
+/// The rows below the head, the bar and the names of the columns.
+pub fn App.shelf_high(s: App) -> f32 {
+    let foot = if s.picked.is_empty() && s.busy.is_empty() { 0.0 } else { 64.0 }
+    std.num.max(
+        s.h - s.pal.u(
+            BAR
+        ) - s.pal.u(20.0) - s.pal.u(78.0) - s.pal.u(80.0) - s.pal.u(28.0) - s.pal.u(foot),
+        0.0,
+    )
+}
+
+// ---- choosing -----------------------------------------------------------------------------------
+
+pub fn App.turn_to(mut s: App, page: Page) {
+    if s.page == page { return }
+    s.page = page
+    s.picked = []
+    s.shelf_at = 0
+    s.shelf_top = 0.0
+    s.shelf_query.set("")
+    s.read_stores(false)
+}
+
+fn App.pick(mut s: App, i: u64) {
+    if !s.busy.is_empty() { return }
+    let all = s.shelf()
+    if i >= all.len() || !(all[i].place is .Nobodys) { return }
+    let id = all[i].id.clone()
+    if s.picked.contains(id) { s.picked.retain { p => p != id } } else { s.picked.push(move id) }
+}
+
+/// All images that have no name and no container: what old builds left behind.
+fn App.pick_nameless(mut s: App) {
+    if !(s.page is .Store { kind: .Images }) { return }
+    for r in s.shelf() {
+        if r.nameless && r.place is .Nobodys && !s.picked.contains(r.id) {
+            s.picked.push(r.id.clone())
+        }
+    }
+}
+
+pub fn App.picked_rows(s: App) -> Vec<Row> {
+    [r.clone() for r in s.shelf() if s.picked.contains(r.id)]
+}
+
+/// What images or volumes are worth: an image frees only what is its own.
+pub fn worth(kind: Kind, rows: Vec<Row>) -> u64 {
+    let n: u64 = 0
+    for r in rows {
+        let b = if kind is .Images { r.frees } else { r.size }
+        if b > 0 { n += b.to_u64() }
+    }
+    n
+}
+
+fn App.ask_picked(mut s: App) {
+    let .Store { kind } = s.page else { return }
+    let rows = s.picked_rows()
+    let n = rows.len()
+    if n == 0 || !s.busy.is_empty() { return }
+    let volumes = kind is .Volumes
+    let what = if volumes {
+        if n == 1 { "the volume ${rows[0].name}" } else { "these $n volumes" }
+    } else if n == 1 {
+        "this image"
+    } else {
+        "these $n images"
+    }
+    let far = if s.sites[s.at].here() { "" } else { " on ${s.sites[s.at].name()}" }
+    let data: u64 = 0
+    for r in rows { if r.mind { data += 1 } }
+    let more = if volumes {
+        "This deletes ${berth.words.memory(worth(kind, rows))} of data and can't be undone."
+    } else {
+        "They can be fetched or built again, if their source is still there."
+    }
+    let mind = if !volumes || data == 0 {
+        ""
+    } else if n == 1 {
+        "It may hold a database. Save a copy first if you are not sure."
+    } else if data == 1 {
+        "One of them may hold a database. Save a copy first if you are not sure."
+    } else {
+        "$data of them may hold a database. Save copies first if you are not sure."
+    }
+    s.ask = .Some(Ask {
+        title: "Delete $what$far?"
+        more: move more
+        mind: move mind
+        yes: "Delete $n"
+        icon: "trash"
+        go: .DeletePicked
+    })
+}
+
+// ---- deleting -----------------------------------------------------------------------------------
+
+/// Deletes what was chosen, one after another, and nothing that is in use: Podman is not told to
+/// insist. An image can stand on another that is chosen too, and only then go: so images are asked
+/// for again as long as it helps.
+fn App.delete_picked(mut s: App) {
+    let .Store { kind } = s.page else { return }
+    let names: Vec<str> = []
+    for r in s.picked_rows() { for n in r.names { names.push(n.clone()) } }
+    if names.is_empty() || !s.busy.is_empty() { return }
+    s.busy = "Deleting"
+    s.dropping = .Some(Dropping { key: s.sites[s.at].key.clone(), kind, todo: move names })
+    s.drop_next()
+}
+
+fn App.drop_next(mut s: App) {
+    let .Some(d) = s.dropping else { return }
+    if d.todo.is_empty() { return }
+    let name = berth.http.part(d.todo[0])
+    let path = if d.kind is .Images { "/images/remove?images=$name" } else { "/volumes/$name" }
+    s.calls.push(berth.call.Call { key: d.key.clone(), how: "DELETE", path, to: .Drop })
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct Removed { errors: Option<Vec<str>> = .None }
+
+fn App.dropped(mut s: App, a: berth.call.Answer) {
+    let now = std.mem.replace(mut s.dropping, .None)
+    if move now is .Some(d) {
+        let why = if a.good { "" } else { a.why.clone() }
+        if a.good && d.kind is .Images {
+            // Podman may answer that all is well, and say inside that it is not.
+            let r = try { std.json.decode_bytes<Removed>(a.body)? } catch { _ => Removed {} }
+            if r.errors is .Some(all) && all.len() > 0 { why = all[0].clone() }
+        }
+        let name = d.todo.remove(0) ?? ""
+        if why.is_empty() {
+            d.gone += 1
+            d.went += 1
+        } else { d.left.push((move name, move why)) }
+        if d.todo.is_empty() && d.kind is .Images && d.went > 0 && !d.left.is_empty() {
+            d.todo = [l.0.clone() for l in d.left]
+            d.left = []
+            d.went = 0
+        }
+        if d.todo.is_empty() { s.went(d) } else {
+            s.dropping = .Some(move d)
+            s.drop_next()
+        }
+    }
+}
+
+fn App.went(mut s: App, d: Dropping) {
+    s.busy = ""
+    s.picked = []
+    let one = if d.kind is .Images { "image" } else { "volume" }
+    let n = if d.left.is_empty() { d.gone } else { d.left.len() }
+    let many = "$n $one${if n == 1 { "" } else { "s" }}"
+    if d.left.is_empty() {
+        s.say("Deleted $many", "", false)
+    } else {
+        s.say(
+            "$many could not be deleted",
+            "${berth.words.short(d.left[0].0)}: ${berth.act.plainly(d.left[0].1)}",
+            true,
+        )
+    }
+    if s.sites[s.at].key == d.key { s.read_stores(true) }
+}
+
+// ---- copies -------------------------------------------------------------------------------------
+
+/// Saves the chosen volumes as tar files that only their owner can read, in a folder of the home
+/// that can be seen, one for each computer.
+fn App.copy_picked(mut s: App) {
+    if !(s.page is .Store { kind: .Volumes }) || !s.busy.is_empty() || s.picked.is_empty() {
+        return
+    }
+    let names = [r.id.clone() for r in s.picked_rows()]
+    let key = s.sites[s.at].key.clone()
+    let place = if key.is_empty() {
+        "this-computer"
+    } else {
+        key.replace("/", "-").replace(":", "-")
+    }
+    let home = if s.still { "~" } else { s.sites[0].feed.home.clone() }
+    if home.is_empty() || names.is_empty() { return }
+    s.busy = "Saving ${if names.len() == 1 { "a copy" } else { "copies" }}"
+    s.copying = .Some(Copying {
+        key: move key, names: move names, folder: "$home/berth-copies/$place"
+    })
+    s.copy_next()
+}
+
+fn App.copy_next(mut s: App) {
+    let .Some(c) = s.copying else { return }
+    let name = c.names[c.at].clone()
+    let file = "${c.folder}/${berth.words.short(name).replace("/", "-")}-${berth.words.stamp(s.now + s.offset)}.tar"
+    s.calls.push(berth.call.Call {
+        key: c.key.clone()
+        path: "/volumes/${berth.http.part(name)}/export"
+        to: .Copy
+        file: move file
+    })
+}
+
+fn App.copied_one(mut s: App, _file: str, a: berth.call.Answer) {
+    let now = std.mem.replace(mut s.copying, .None)
+    if move now is .Some(c) {
+        if a.good {
+            c.saved += 1
+        } else {
+            c.trouble = "${berth.words.short(c.names[c.at])}: ${a.why}"
+        }
+        c.at += 1
+        if c.at < c.names.len() {
+            s.copying = .Some(move c)
+            s.copy_next()
+            return
+        }
+        s.busy = ""
+        let copies = if c.saved == 1 { "1 copy" } else { "${c.saved} copies" }
+        if c.trouble.is_empty() {
+            s.say("Saved $copies", "In ${c.folder}", false)
+        } else {
+            s.say("Saved $copies, but not all", berth.act.plainly(c.trouble), true)
+        }
+        if c.saved > 0 { s.offer("Open the folder", .OpenFolder { path: c.folder.clone() }) }
+    }
+}

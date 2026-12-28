@@ -1,0 +1,300 @@
+/// What berth does, tried on the demo by its keys.
+namespace berth.doing_tests
+
+priv fn up(d: berth.app_tests.Desk) -> u64 {
+    if d.s.sites[d.s.at].at() is .Some(i) { d.s.sites[d.s.at].projects[i].up() } else { 99 }
+}
+priv fn boxes(d: berth.app_tests.Desk) -> u64 {
+    if d.s.sites[d.s.at].at() is .Some(i) { d.s.sites[d.s.at].projects[i].boxes.len() } else { 99 }
+}
+priv fn asked(d: berth.app_tests.Desk) -> str {
+    if d.s.ask is .Some(a) { a.title.clone() } else { "" }
+}
+priv fn mind(d: berth.app_tests.Desk) -> str {
+    if d.s.ask is .Some(a) { a.mind.clone() } else { "" }
+}
+priv fn said(d: berth.app_tests.Desk) -> str {
+    if d.s.notice is .Some(n) { n.text.clone() } else { "" }
+}
+priv fn state(d: berth.app_tests.Desk) -> berth.podman.State {
+    if d.s.chosen() is .Some(c) { c.state } else { .Moving }
+}
+
+test "a container opens beside the list and the keys go on" {
+    let d = berth.app_tests.Desk.new()
+    d.press("l j j enter")
+    assert d.s.drawer && d.s.only == 2 && d.s.tab == .Logs
+    // It follows what is chosen.
+    d.press("k")
+    assert d.s.drawer && d.s.only == 1
+    d.press("j tab")
+    assert d.s.tab == .Settings
+    let some = false
+    if d.s.sites[0].details.get_view("bakery/web") is .Some(x) {
+        for e in x.env { if e.0 == "SESSION_SECRET" { some = true } }
+    }
+    assert some
+    d.press("v")
+    assert d.s.revealed.contains("SESSION_SECRET")
+    // Another container's secrets are hidden again.
+    d.press("k j")
+    assert d.s.revealed.is_empty()
+    d.send(.ToGraph { g: .Memory })
+    d.send(.Range { m: 60 })
+    assert d.s.graph == .Memory && d.s.range == 60
+    d.press("esc")
+    assert !d.s.drawer && d.s.only == -1
+    d.press("h j")
+    assert d.project() == "printer"
+}
+
+test "a stretch of the graph is stepped through" {
+    let d = berth.app_tests.Desk.new()
+    d.press("l j j enter [")
+    let .Some(first) = d.s.span else { assert false; return }
+    d.press("[")
+    let .Some(next) = d.s.span else { assert false; return }
+    // The one before it.
+    assert next.1 == first.0
+    // After the latest there is only now.
+    d.press("] ]")
+    assert d.s.span is .None && d.s.drawer
+    d.press("[ esc")
+    assert d.s.span is .None && d.s.drawer
+}
+
+test "a project stops and can be started again" {
+    let d = berth.app_tests.Desk.new()
+    d.press("s")
+    assert up(d) == 0 && d.project() == "bakery" && said(d) == "Stopped bakery"
+    d.press("u")
+    assert up(d) == 5 && said(d) == ""
+    // One container, by its own keys.
+    d.press("l j p")
+    assert state(d) == .Paused
+    d.press("s")
+    assert state(d) == .Running
+    d.press("s")
+    assert state(d) == .Stopped && up(d) == 4
+}
+
+test "on another computer a whole project stops only after a question" {
+    let d = berth.app_tests.Desk.new()
+    d.press("m s")
+    assert asked(d) == "Stop library on attic?"
+    // Nothing else hears the keys, and Enter is no answer.
+    d.press("j enter")
+    assert d.project() == "library" && up(d) == 3
+    d.press("n")
+    assert asked(d) == "" && up(d) == 3
+    d.press("s y")
+    assert up(d) == 0
+    // One container there does not have to be asked for.
+    d.press("s l s")
+    assert asked(d) == "" && up(d) == 2
+}
+
+test "deleting always asks, and escape is no" {
+    let d = berth.app_tests.Desk.new()
+    d.press("l j d")
+    assert asked(d) == "Delete mongodb?" && mind(d).contains("running")
+    d.press("esc")
+    assert asked(d) == "" && boxes(d) == 5
+    d.press("d y")
+    assert boxes(d) == 4
+    // The project is gone, and another one is chosen.
+    d.press("h d y")
+    assert d.project() == "printer"
+}
+
+test "what went wrong is said, and who only waited is counted" {
+    let d = berth.app_tests.Desk.new()
+    let gone = "listen tcp 0.0.0.0:5432: bind: address already in use"
+    d.s.want(0, .Restart, .Project { name: "bakery" })
+    assert d.s.jobs.len() == 1
+    // It is not begun twice.
+    d.s.want(0, .Stop, .Project { name: "bakery" })
+    assert d.s.jobs.len() == 1 && said(d) == "bakery is still on its way"
+    // The demo answers, but one port is taken.
+    let waited = false
+    for _ in 0..200u64 {
+        if d.s.jobs.is_empty() { break }
+        d.s.ns += 100_000_000
+        let good: Vec<berth.call.Call> = []
+        for c in std.mem.take(mut d.s.calls) {
+            if c.path.contains("postgres") && c.path.ends_with("/start") {
+                d.s.answered(c, berth.call.refused(gone))
+            } else {
+                good.push(c.clone())
+            }
+        }
+        for c in good { d.s.calls.push(c.clone()) }
+        let _ = berth.demo.serve(mut d.s)
+        // What has stopped goes down in the list, so it is looked for by its id.
+        if d.s.sites[0].find("bakery/web") is .Some(at) {
+            if d.s.state_words(
+                d.s.sites[0].projects[at.0].boxes[at.1]
+            ).0.starts_with("waits for ") {
+                waited = true
+            }
+        }
+        let _ = d.s.tend()
+    }
+    assert waited
+    let .Some(n) = d.s.notice else { assert false; return }
+    assert n.text == "postgres could not be restarted" && n.trouble
+        && n.more.starts_with("port 5432 is taken by another program. ")
+    for x in d.s.sites[0].doing { assert !x.1.busy() }
+}
+
+test "volumes in use cannot be chosen, and the rest go after a question" {
+    let d = berth.app_tests.Desk.new()
+    d.press("3")
+    let rows = d.s.shelf()
+    // The largest first.
+    assert rows.len() == 8 && rows[0].name == "greenhouse_models"
+    d.press("d")
+    assert asked(d) == ""
+    d.press("space j j space")
+    assert d.s.picked.len() == 2
+    // observatory's: stopped, but its container is there.
+    for i in 0..rows.len() { if rows[i].name == "observatory_pgdata" { d.send(.PickAt { i }) } }
+    assert d.s.picked.len() == 2
+    d.press("d")
+    assert asked(d) == "Delete these 2 volumes?"
+        && mind(d).starts_with("One of them may hold a database")
+    d.press("y")
+    assert d.s.shelf().len() == 6 && d.s.picked.is_empty()
+    d.press("/")
+    d.type("photo")
+    assert d.s.shelf().len() == 1
+    d.press("esc esc")
+    assert d.s.page is .Projects
+}
+
+test "all nameless images are chosen at once" {
+    let d = berth.app_tests.Desk.new()
+    d.press("2")
+    d.send(.PickNameless)
+    assert d.s.picked.len() == 3
+    d.press("d y")
+    for r in d.s.shelf() { assert !r.nameless }
+    // The other computer's are read too.
+    d.press("m")
+    assert !d.s.shelf().is_empty()
+}
+
+test "the finder does things, and the menu lists them" {
+    let d = berth.app_tests.Desk.new()
+    d.press("ctrl-p")
+    d.type("re bak")
+    assert d.s.items[0].name == "Restart bakery"
+    d.press("esc ctrl-p")
+    d.type("bakery")
+    // A name alone goes there, and does nothing.
+    assert d.s.items[0].go is .GoProject { .. }
+    d.press("esc .")
+    assert d.s.items[0].name == "Restart bakery" && d.s.items[1].name == "Stop bakery"
+        && d.s.items[d.s.items.len() - 1].name == "Delete bakery"
+    d.type("stop")
+    d.press("enter")
+    let live: u64 = 0
+    for q in d.s.sites[0].projects { if q.live() { live += 1 } }
+    assert live == 1
+}
+
+test "text grows and shrinks by key" {
+    let d = berth.app_tests.Desk.new()
+    d.press("ctrl-= ctrl-+")
+    assert d.s.prefs.text == 125
+    d.press("ctrl-+ ctrl-+")
+    assert d.s.prefs.text == 150
+    d.press("ctrl-0")
+    assert d.s.prefs.text == 100
+    // While something is written, too: these are no letters.
+    d.press("/ ctrl-- ctrl-- ctrl--")
+    assert d.s.prefs.text == 80 && d.s.query.value == ""
+}
+
+test "ctrl f searches all settings, and the cursor is there from the start" {
+    let d = berth.app_tests.Desk.new()
+    d.press("ctrl-,")
+    d.type("movement")
+    assert d.s.settings_query.value == "movement"
+    for (words, n) in [
+        ("text size", 2u64), ("size text", 2), ("no such thing", 0), ("attic", 2), ("zoom", 1),
+        ("delete", 1)
+    ] {
+        d.s.settings_query.set(words)
+        d.look()
+        assert berth.sheet.hits(d.s) == n
+    }
+    // One Escape for what is written, one for the settings; it stays there after a section.
+    d.press("esc")
+    assert d.s.settings && d.s.settings_query.value == ""
+    d.send(.Section { s: .Keys })
+    d.type("tray")
+    assert d.s.settings_query.value == "tray"
+    d.press("esc ctrl-p esc")
+    d.type("tray")
+    assert d.s.settings_query.value == "tray"
+    d.press("esc esc")
+    assert !d.s.settings
+    d.press("j")
+    assert d.project() == "printer"
+    d.press("ctrl-, ctrl-, k ctrl-,")
+    assert d.project() == "bakery"
+}
+
+test "ctrl f searches what is on screen" {
+    let d = berth.app_tests.Desk.new()
+    d.press("ctrl-f")
+    d.type("warning")
+    assert d.s.query.value == "warning"
+    d.press("esc 3 ctrl-f")
+    d.type("photo")
+    assert d.s.shelf().len() == 1
+    d.press("esc 1 l j j enter tab ctrl-f")
+    d.type("log_level")
+    assert d.s.detail_query.value == "log_level"
+    d.press("esc esc")
+    assert !d.s.drawer
+}
+
+test "what lies beyond the deck can be shown" {
+    let d = berth.app_tests.Desk.new()
+    d.put(.Resize { width: 940.0, height: 1200.0 })
+    d.send(.Size { w: 940.0, h: 1200.0, focused: true })
+    d.press("ctrl-= ctrl-= ctrl-=")
+    let (more, next) = d.s.deck().hidden(0, d.s.deck_wide())
+    assert d.s.slide == 0 && more > 0
+    d.send(.Slide { to: next })
+    assert d.s.slide > 0
+    // What is chosen comes into view by itself.
+    d.press("g g")
+    d.press("j j")
+    assert d.s.slide > 0
+    d.press("g g")
+    assert d.s.slide == 0
+    // With room for all there is nowhere to slide.
+    d.press("j j ctrl-0")
+    d.put(.Resize { width: 1900.0, height: 900.0 })
+    d.send(.Size { w: 1900.0, h: 900.0, focused: true })
+    assert d.s.slide == 0
+}
+
+test "every page and question can be drawn at every size" {
+    let d = berth.app_tests.Desk.new()
+    for (w, h) in [
+        (940.0f32, 600.0f32), (300.0f32, 200.0f32), (3000.0f32, 2000.0f32), (1280.0f32, 820.0f32)
+    ] {
+        d.put(.Resize { width: w, height: h })
+        d.send(.Size { w, h, focused: true })
+        for keys in [
+            "g g l j enter", "tab", "tab esc h", "2 space d", "esc esc 3 space", "esc 1 d", "esc .",
+            "esc s", "u"
+        ] {
+            d.press(keys)
+        }
+    }
+}

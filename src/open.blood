@@ -1,0 +1,231 @@
+/// The open container: its past as a graph, a stretch of it with the logs of that time, and its
+/// settings.
+namespace berth.app
+
+@derive(Copy, Eq, Show)
+pub enum Tab { Logs, Settings }
+
+@derive(Copy, Eq, Show)
+pub enum Graph { Processor, Memory, Network }
+
+/// One look at a container, for its graphs.
+@derive(Copy, Eq)
+pub struct Point {
+    /// Milliseconds since 1970.
+    pub at: i64
+    pub cpu: f32 = 0.0
+    pub memory: u64 = 0
+    /// Bytes in a second.
+    pub came: f32 = 0.0
+    pub went: f32 = 0.0
+}
+
+/// So much of the past is kept for the graphs, in milliseconds.
+const PAST: i64 = 3_600_000
+/// A graph has so many steps.
+pub const STEPS: u64 = 150
+
+/// The past in as many steps as there is room for, each its highest: a short peak is not lost.
+/// Below 0 where berth did not look.
+pub fn steps(past: Vec<Point>, from: i64, to: i64, n: u64, of: |Point| -> f32) -> Vec<f32> {
+    let out = [-1.0f32 for _ in 0..n]
+    let long = std.num.max(to - from, 1)
+    let last: i64 = -1
+    let last_at: i64 = 0
+    for p in past {
+        if p.at < from || p.at > to { continue }
+        let i = std.num.min((p.at - from) * n.to_i64() / long, n.to_i64() - 1)
+        let v = of(p)
+        // Between two looks close together the line goes on.
+        if last >= 0 && p.at - last_at < 25_000 { for k in last + 1..i { out[k.to_u64()] = v } }
+        out[i.to_u64()] = std.num.max(out[i.to_u64()], v)
+        last = i
+        last_at = p.at
+    }
+    out
+}
+
+/// The beginning and the end of the graph, in milliseconds. It moves on by whole steps, or it would
+/// shiver.
+pub fn App.reach(s: App) -> (i64, i64) {
+    let long = s.range * 60_000
+    let step = long / STEPS.to_i64()
+    let to = s.now_ms / step * step + step
+    (to - long, to)
+}
+
+pub fn App.open_box(mut s: App) {
+    if s.sites[s.at].row_at() is .None { return }
+    s.drawer = true
+    s.pane = .Boxes
+    s.follow_box()
+    s.look_closely()
+    s.show_only(s.only)
+}
+
+pub fn App.close_box(mut s: App) {
+    s.drawer = false
+    s.only = -1
+    s.revealed = []
+    s.set_span(.None)
+    s.show_only(-1)
+}
+
+/// The open container is the chosen one, and its logs are its own.
+fn App.follow_box(mut s: App) {
+    if !s.drawer { return }
+    let row: i64 = if s.sites[s.at].row_at() is .Some(r) { r.to_i64() } else { -1 }
+    s.drawer = row >= 0
+    if s.only != row {
+        s.only = row
+        s.span = .None
+        s.revealed = []
+        s.at_end = true
+        s.sift()
+    }
+}
+
+pub fn App.set_span(mut s: App, span: Option<(i64, i64)>) {
+    s.span = span
+    s.drawing = -1
+    s.look_at_logs()
+    s.at_end = true
+    s.sift()
+}
+
+/// The stretch of the graph one step earlier or later; the first is the latest tenth of it.
+fn App.move_span(mut s: App, by: i64) {
+    if !s.drawer { return }
+    let now = s.now_ms
+    let (from, to) = if s.span is .Some(x) {
+        (x.0 + by * (x.1 - x.0), x.1 + by * (x.1 - x.0))
+    } else {
+        (now - s.range * 6000, now)
+    }
+    // One that is mostly still to come is now.
+    if from < now - (to - from) / 2 && to > now - s.range * 60_000 {
+        s.set_span(.Some((from, to)))
+    } else if by > 0 {
+        s.set_span(.None)
+    }
+}
+
+/// The pointer on the graph, at a part of its width. A mere press takes the stretch away.
+fn App.draw_span(mut s: App, at: f32, part: Drawn) {
+    let (from, to) = s.reach()
+    let ms = from + (std.num.clamp(at, 0.0, 1.0).to_f64() * (to - from).to_f64()).to_i64()
+    match part {
+        .Begun => s.drawing = ms
+        // Only drawn: the logs are read when the button is let go.
+        .Moved => if s.drawing >= 0 {
+            s.span = .Some((std.num.min(ms, s.drawing), std.num.max(ms, s.drawing)))
+        }
+        .Ended => if s.drawing >= 0 {
+            let (a, b) = (std.num.min(ms, s.drawing), std.num.max(ms, s.drawing))
+            s.set_span(if b - a > (to - from) / 100 { .Some((a, b)) } else { .None })
+        }
+    }
+}
+
+/// A part of drawing a stretch with the pointer.
+@derive(Copy, Eq)
+pub enum Drawn { Begun, Moved, Ended }
+
+/// Shows all secrets of the open container, or hides them again.
+fn App.reveal_all(mut s: App) {
+    if !s.drawer { return }
+    if !s.revealed.is_empty() {
+        s.revealed = []
+        return
+    }
+    if s.sites[s.at].details.get_view(s.sites[s.at].row) is .Some(d) {
+        s.revealed = [e.0.clone() for e in d.env]
+    }
+}
+
+/// The settings of a container as they are shown: parts with names and values.
+pub fn parts(d: berth.podman.Details) -> Vec<(str, Vec<(str, str)>)> {
+    let first: Vec<(str, str)> = [
+        ("Image", d.image.clone()), ("Command", std.text.join(d.command, " "))
+    ]
+    if !d.folder.is_empty() { first.push(("Folder", d.folder.clone())) }
+    if !d.user.is_empty() { first.push(("User", d.user.clone())) }
+    let again = match d.restart {
+        "" => "never by itself"
+        "no" => "never by itself"
+        "always" => "always"
+        "unless-stopped" => "unless it was stopped"
+        "on-failure" => "after an error"
+        _ => d.restart.clone()
+    }
+    first.push(("Starts again", move again))
+    let mounts: Vec<(str, str)> = []
+    for m in d.mounts {
+        mounts.push((
+            m.to.clone(),
+            "${if m.volume.is_empty() { m.from.clone() } else { berth.words.short(m.volume) }}${if m.writes { "" } else { ", read only" }}",
+        ))
+    }
+    let nets: Vec<(str, str)> = []
+    for n in d.networks { nets.push((n.0.clone(), if n.1.is_empty() { "–" } else { n.1.clone() })) }
+    let out: Vec<(str, Vec<(str, str)>)> = [("Container", move first)]
+    if !mounts.is_empty() { out.push(("Folders and volumes", move mounts)) }
+    if !nets.is_empty() { out.push(("Networks", move nets)) }
+    if !d.env.is_empty() { out.push(("Environment", d.env.clone())) }
+    out
+}
+
+/// Whether a value is hidden now.
+pub fn App.hides(s: App, part: str, name: str, value: str) -> bool {
+    part == "Environment" && berth.podman.secret(name, value) && !s.revealed.contains(name)
+}
+
+/// The settings of the open container that have what is searched for.
+pub fn App.settings_of(s: App, d: berth.podman.Details) -> Vec<(str, Vec<(str, str)>)> {
+    let q = berth.words.small(s.detail_query.value.trim())
+    let out: Vec<(str, Vec<(str, str)>)> = []
+    for part in parts(d) {
+        let some: Vec<(str, str)> = []
+        for r in part.1 {
+            // A value that is hidden is not searched: that would tell what is in it.
+            let has = q.is_empty() || berth.words.small(r.0).contains(q)
+                || berth.words.small(part.0).contains(q)
+            if has || !s.hides(part.0, r.0, r.1) && berth.words.small(r.1).contains(q) {
+                some.push((r.0.clone(), r.1.clone()))
+            }
+        }
+        if !some.is_empty() { out.push((part.0.clone(), move some)) }
+    }
+    out
+}
+
+/// What the chosen project keeps and where it talks: volumes with their sizes, networks with how
+/// many containers are in them.
+pub fn App.belongings(s: App) -> (Vec<(str, str)>, Vec<(str, str)>) {
+    let volumes: Vec<(str, str)> = []
+    let nets: Vec<(str, u64)> = []
+    if s.sites[s.at].at() is .Some(p) {
+        for c in s.sites[s.at].projects[p].boxes {
+            let .Some(d) = s.sites[s.at].details.get_view(c.id) else { continue }
+            for m in d.mounts {
+                if m.volume.is_empty() { continue }
+                let there = false
+                for x in volumes { if x.0 == berth.words.short(m.volume) { there = true } }
+                if there { continue }
+                let size = if s.sites[s.at].stores.disk is .Some(k)
+                    && k.volumes.get_view(m.volume) is .Some(b) {
+                    berth.words.memory(b)
+                } else {
+                    ""
+                }
+                volumes.push((berth.words.short(m.volume), move size))
+            }
+            for n in d.networks {
+                let at: i64 = -1
+                for k in 0..nets.len() { if nets[k].0 == n.0 { at = k.to_i64() } }
+                if at >= 0 { nets[at.to_u64()].1 += 1 } else { nets.push((n.0.clone(), 1)) }
+            }
+        }
+    }
+    (move volumes, [(n.0.clone(), containers(n.1)) for n in nets])
+}

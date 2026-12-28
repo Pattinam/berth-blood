@@ -6,7 +6,7 @@ priv fn pile(live: bool, mb: Vec<u64>) -> berth.deck.Pile {
 
 test "a box is 32 MB while there is room" {
     let p = berth.deck.plan([pile(true, [684, 318, 212, 96, 14]), pile(false, [0, 0])], 1200.0, 0)
-    assert p.unit == 32 && p.wide == 36.0 && p.out == 0
+    assert p.unit == 32 && p.wide == 36.0
     assert p.stacks[0].cells.len() == 21 + 10 + 7 + 3 + 1
     assert p.stacks[0].wide == 324.0 && p.stacks[0].room == 324.0
     assert p.stacks[1].cells == [0, 1]
@@ -18,11 +18,15 @@ test "boxes grow until all that runs fits" {
     many.push(pile(false, [100]))
     let p = berth.deck.plan(many, 900.0, 0)
     assert p.unit > 32 && p.stacks.len() >= 5
-    let last = p.stacks.len() - 1
-    assert p.stacks[last].x + p.stacks[last].room <= 900.0
-    // The user's own size is kept, even when some then have no room.
+    // The last that runs; the stopped one after it may be past the edge.
+    assert p.stacks[4].x + p.stacks[4].room <= 900.0
+    // The user's own size is kept, even when some then are past the edge: the deck slides.
     let own = berth.deck.plan(many, 900.0, 32)
-    assert own.unit == 32 && own.out > 0
+    assert own.unit == 32 && own.stacks.len() == 6
+    let (more, next) = own.hidden(0, 900.0)
+    assert more > 0 && next + more == 6
+    assert own.reveal(0, next, 900.0) > 0 && own.reveal(next, 0, 900.0) == 0
+        && own.reveal(0, 0, 900.0) == 0
 }
 
 test "running projects never give way to stopped ones" {
@@ -44,5 +48,7 @@ test "a press finds the container, and a name its longest row" {
 test "nothing at all is no trouble" {
     assert berth.deck.plan([], 900.0, 0).stacks.is_empty()
     assert berth.deck.plan([pile(true, [])], 900.0, 0).stacks.is_empty()
-    assert berth.deck.plan([pile(true, [64])], 0.0, 0).stacks.is_empty()
+    // Without any room the first is still there, cut at the edge.
+    let p = berth.deck.plan([pile(true, [64])], 0.0, 0)
+    assert p.stacks.len() == 1 && p.hidden(0, 0.0) == (0, 1)
 }

@@ -29,6 +29,7 @@ pub struct Container {
     pub id: str
     pub name: str
     pub image: str = ""
+    pub image_id: str = ""
     pub state: State = .Stopped
     pub health: Health = .Unknown
     /// Seconds since 1970.
@@ -54,6 +55,9 @@ pub struct Sample {
     /// Processor time in all, and when that was read, in nanoseconds.
     pub cpu: u64
     pub at: u64
+    /// Bytes that came in and went out by the network, in all.
+    pub came: u64 = 0
+    pub went: u64 = 0
 }
 
 /// How much memory a computer has.
@@ -66,6 +70,8 @@ priv struct RawContainer {
     id: str
     names: Option<Vec<str>> = .None
     image: str = ""
+    @std.Json(rename: "ImageID")
+    image_id: str = ""
     state: str = ""
     status: str = ""
     started_at: i64 = 0
@@ -148,6 +154,7 @@ pub fn containers(json: [u8]) -> Vec<Container> fails { std.json.Bad } {
             id: r.id.clone()
             name: move name
             image: r.image.clone()
+            image_id: r.image_id.clone()
             state: if r.state == "running" { .Running } else if r.state == "paused" { .Paused }
                 else if on_its_way(r.state) { .Moving } else { .Stopped }
             health: if r.status == "healthy" {
@@ -213,16 +220,29 @@ priv struct RawSample {
     cpu: u64 = 0
     @std.Json(rename: "SystemNano")
     at: u64 = 0
+    @std.Json(rename: "Network")
+    nets: Option<Map<str, RawTraffic>> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct RawTraffic { rx_bytes: u64 = 0, tx_bytes: u64 = 0 }
+
+priv fn sample(r: RawSample) -> Sample {
+    let s = Sample { id: r.id.clone(), memory: r.memory, cpu: r.cpu, at: r.at }
+    if r.nets is .Some(all) {
+        for (_, n) in all.entries() {
+            s.came += n.rx_bytes
+            s.went += n.tx_bytes
+        }
+    }
+    s
 }
 
 /// One line of the figures' stream.
 pub fn samples(json: [u8]) -> Vec<Sample> fails { std.json.Bad } {
     let raw = std.json.decode_bytes<RawFigures>(json)?
-    if raw.stats is .Some(all) {
-        [Sample { id: r.id.clone(), memory: r.memory, cpu: r.cpu, at: r.at } for r in all]
-    } else {
-        []
-    }
+    if raw.stats is .Some(all) { [sample(r) for r in all] } else { [] }
 }
 
 @derive(std.Json)

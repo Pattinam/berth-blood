@@ -1,0 +1,84 @@
+/// Short questions to Podman, one answer each: who asks says what the answer is for. The app only
+/// writes them down; `berth.outside` sends them, and in the demo `berth.demo` answers.
+namespace berth.call
+
+/// What an answer is for.
+@derive(Eq)
+pub enum For {
+    /// A container's part of a job, by their numbers.
+    Job { nth: u64, who: u64 }
+    /// A container looked at closely.
+    Details { id: str }
+    Images
+    Volumes
+    /// How much is on the disk.
+    Disk
+    /// An image or a volume that was chosen goes.
+    Drop
+    /// A volume into a file.
+    Copy
+    Ping
+    /// Nobody reads it.
+    Nothing
+}
+
+pub struct Call {
+    /// The computer, by its key.
+    pub key: str
+    pub how: str = "GET"
+    /// After the version, as `/containers/json`.
+    pub path: str
+    pub to: For
+    /// The file that gets the answer, instead of memory.
+    pub file: str = ""
+}
+
+pub struct Answer {
+    pub good: bool
+    pub body: Vec<u8> = []
+    /// Podman's words, if it refused.
+    pub why: str = ""
+    /// How long it took, in nanoseconds.
+    pub took: u64 = 0
+}
+
+/// One that is on its way.
+pub struct Asked {
+    pub call: Call
+    pub wire: berth.http.Wire
+    pub begun: u64
+    /// It is given up then.
+    pub until: u64
+    /// The number of the file it goes to, or -1, and how much went there.
+    pub file: i32 = -1
+    pub wrote: u64 = 0
+}
+
+/// So long an answer may take: sizes and copies need their time, a ping does not.
+pub fn For.patience(f: For) -> u64 {
+    let s: u64 = match f { .Ping => 5, .Details { .. } | .Images | .Volumes => 20, _ => 600 }
+    s * 1_000_000_000
+}
+
+@derive(std.Json)
+priv struct Refusal { cause: str = "", message: str = "" }
+
+pub fn refused(why: str) -> Answer { Answer { good: false, why: why.clone() } }
+
+/// What came through the wire, when nothing more will come.
+pub fn answer(status: u64, broken: bool, body: [u8]) -> Answer {
+    if broken { return refused("the connection ended") }
+    if status >= 200 && status < 300 || status == 304 {
+        return Answer { good: true, body: body.to_vec() }
+    }
+    let said = try { std.json.decode_bytes<Refusal>(body)? } catch { _ => Refusal {} }
+    refused(
+        if !said.message.is_empty() {
+            said.message
+        } else if !said.cause.is_empty() {
+            said.cause
+        } else {
+            "Podman said $status"
+        }
+    )
+}

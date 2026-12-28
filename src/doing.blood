@@ -1,0 +1,437 @@
+/// What berth does to containers and to the disk: the questions before it, how far it is, and what
+/// is said afterwards.
+namespace berth.app
+
+/// What something is done to.
+@derive(Eq)
+pub enum Of {
+    Project { name: str }
+    Box { id: str }
+    /// Just these, by their ids; and what to call them.
+    These { ids: Vec<str>, name: str }
+}
+
+pub struct Job {
+    run: berth.act.Run
+    /// What it is done to, as it is called.
+    name: str
+    ids: Vec<str>
+    /// With their names, for one that is deleted has none any more.
+    names: Vec<str>
+    failed: Vec<(str, str)> = []
+}
+
+/// A question that has to be answered before something is done.
+pub struct Ask {
+    pub title: str
+    pub more: str
+    /// What to look at twice.
+    pub mind: str = ""
+    pub yes: str
+    pub icon: str
+    pub go: Msg
+}
+
+/// Said at the lower edge for a while.
+pub struct Notice {
+    pub text: str
+    pub more: str = ""
+    pub trouble: bool = false
+    /// What is offered with it, and what that does.
+    pub offer: str = ""
+    pub go: Msg = Msg.CloseNotice
+    until: u64 = 0
+}
+
+const SECOND: u64 = 1_000_000_000
+
+pub fn containers(n: u64) -> str { if n == 1 { "1 container" } else { "$n containers" } }
+
+// ---- what is on its way -------------------------------------------------------------------------
+
+pub fn Site.phase(s: Site, id: str) -> berth.act.Phase {
+    for d in s.doing { if d.0 == id { return d.1.clone() } }
+    .Still
+}
+
+fn Site.put(mut s: Site, id: str, move phase: berth.act.Phase) {
+    s.doing.retain { d => d.0 != id }
+    if !(phase is .Still) { s.doing.push((id.clone(), move phase)) }
+}
+
+/// How a container is shown: on its way, if berth is doing something to it.
+pub fn Site.state(s: Site, c: berth.podman.Container) -> berth.podman.State {
+    if s.phase(c.id) is .Starting | .Stopping | .Deleting { .Moving } else { c.state }
+}
+
+/// Any container of it, by its id: the project's place, and its own.
+pub fn Site.find(s: Site, id: str) -> Option<(u64, u64)> {
+    for i in 0..s.projects.len() {
+        for j in 0..s.projects[i].boxes.len() {
+            if s.projects[i].boxes[j].id == id { return .Some((i, j)) }
+        }
+    }
+    .None
+}
+
+/// What it is called among its own.
+pub fn Site.short(s: Site, id: str) -> str {
+    if s.find(id) is .Some(at) { s.projects[at.0].shorts[at.1].clone() } else { "" }
+}
+
+/// How a container is, in words, and whether that needs a look: what berth does to it goes before
+/// what Podman says.
+pub fn App.state_words(s: App, c: berth.podman.Container) -> (str, bool) {
+    match s.sites[s.at].phase(c.id) {
+        .Waits { on } => ("waits for ${s.sites[s.at].short(on)}", false)
+        .Starting => ("starting", false)
+        .Stopping => ("stopping", false)
+        .Deleting => ("being deleted", false)
+        .Ready { took, .. } if c.state is .Running => (
+            "ready in ${berth.words.tenth(took.to_f64() / 1000000000.0)} s", false,
+        )
+        _ => berth.words.state(c, s.now)
+    }
+}
+
+// ---- wanting it ---------------------------------------------------------------------------------
+
+priv fn fits(what: berth.act.What, c: berth.podman.Container, whole: bool) -> bool {
+    match what {
+        .Start => c.state is .Stopped
+        .Stop => !(c.state is .Stopped)
+        // Of a project: what runs. The rest did its work, or was stopped on purpose.
+        .Restart => !whole || !(c.state is .Stopped)
+        .Pause => c.state is .Running
+        .Resume => c.state is .Paused
+        .Delete => true
+    }
+}
+
+/// The containers that something would be done to, and what they are called together.
+fn App.meant(s: App, i: u64, what: berth.act.What, of: Of) -> (Vec<str>, str) {
+    let out: Vec<str> = []
+    let called = match of {
+        .Project { name } => name.clone()
+        .Box { id } => s.sites[i].short(id)
+        .These { name, .. } => name.clone()
+    }
+    for p in s.sites[i].projects {
+        for c in p.boxes {
+            let mine = match of {
+                .Project { name } => p.name == name
+                .Box { id } => c.id == id
+                .These { ids, .. } => ids.contains(c.id)
+            }
+            if mine && fits(what, c, of is .Project { .. }) { out.push(c.id.clone()) }
+        }
+    }
+    (move out, move called)
+}
+
+/// Does it, or asks first: before deleting, and before a whole project on another computer stops,
+/// which others may be using.
+pub fn App.want(mut s: App, i: u64, what: berth.act.What, of: Of) {
+    if i >= s.sites.len() { return }
+    let (ids, name) = s.meant(i, what, of)
+    let n = ids.len()
+    if n == 0 { return }
+    let here = s.sites[i].here()
+    let far = if here { "" } else { " on ${s.sites[i].name()}" }
+    let whole = of is .Project { .. }
+    let goes = what is .Delete
+    if !goes && !(whole && !here && what is .Stop | .Restart) {
+        s.begin(i, what, of)
+        return
+    }
+    let title = if !goes {
+        "${what.name()} $name$far?"
+    } else if whole {
+        "Delete ${containers(n)} of $name$far?"
+    } else {
+        "Delete $name$far?"
+    }
+    let more = if !goes {
+        if what is .Stop {
+            "Nobody can use it until it is started again."
+        } else {
+            "It is away for a moment."
+        }
+    } else {
+        "Volumes and images stay. What was written inside the ${if n > 1 { "containers" } else { "container" }} and not in a volume is lost, and so are the logs."
+    }
+    let up: u64 = 0
+    for p in s.sites[i].projects {
+        for c in p.boxes { if ids.contains(c.id) && c.up() { up += 1 } }
+    }
+    let mind = if !goes || up == 0 {
+        ""
+    } else if n == 1 {
+        "It is running, and is stopped first."
+    } else if up == 1 {
+        "1 of them is running, and is stopped first."
+    } else {
+        "$up of them are running, and are stopped first."
+    }
+    let yes = if goes && whole { "Delete $n" } else { what.name() }
+    s.ask = .Some(Ask {
+        title: move title
+        more: move more
+        mind: move mind
+        yes: move yes
+        icon: what.icon()
+        go: .Do { site: i, what, of: of.clone() }
+    })
+}
+
+/// The question was answered with yes.
+fn App.agreed(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    let a = std.mem.replace(mut s.ask, .None)
+    if move a is .Some(ask) {
+        match ask.go {
+            .Do { site, what, of } => s.begin(site, what, of)
+            .DeletePicked => s.delete_picked()
+            _ => cmds.send(ask.go.clone())
+        }
+    }
+}
+
+fn App.begin(mut s: App, i: u64, what: berth.act.What, of: Of) {
+    let (ids, name) = s.meant(i, what, of)
+    if ids.is_empty() { return }
+    // What is under way is not disturbed.
+    for id in ids { if s.sites[i].phase(id).busy() {
+        s.say("$name is still on its way", "", false)
+        return
+    } }
+    if !(s.sites[i].feed.link is .Up) {
+        s.say("${s.sites[i].name()} is not connected", "", true)
+        return
+    }
+    s.last_job += 1
+    let names = [s.sites[i].short(id) for id in ids]
+    // Said at once: Podman's first word may take a moment.
+    if !(what is .Pause | .Resume) {
+        for id in ids { s.sites[i].put(id, if what is .Start { .Starting } else { .Stopping }) }
+    }
+    s.jobs.push(Job {
+        run: berth.act.Run.new(s.last_job, s.sites[i].key, what, ids)
+        name: move name
+        ids: ids.clone()
+        names: move names
+    })
+    let _ = s.tend()
+}
+
+/// Goes on with all jobs, and takes down what has been said long enough. Whether anything on
+/// screen has changed.
+pub fn App.tend(mut s: App) -> bool {
+    let new = false
+    let j: u64 = 0
+    while j < s.jobs.len() {
+        let steps: Vec<berth.act.Step> = []
+        s.jobs[j].run.go(s.ns, mut s.calls, mut steps)
+        if !steps.is_empty() { new = true }
+        s.stepped(j, move steps)
+        if s.jobs[j].run.over {
+            let job = s.jobs.remove(j) ?? break
+            s.is_over(job)
+        } else { j += 1 }
+    }
+    let now = s.ns
+    if s.notice is .Some(n) && n.until > 0 && now > n.until {
+        s.notice = .None
+        new = true
+    }
+    for i in 0..s.sites.len() {
+        let many = s.sites[i].doing.len()
+        // How quickly it was ready is told for a while.
+        s.sites[i].doing.retain { d => !(d.1 is .Ready { at, .. } && now > at + 8 * SECOND) }
+        if s.sites[i].doing.len() != many { new = true }
+    }
+    new
+}
+
+fn App.stepped(mut s: App, j: u64, move steps: Vec<berth.act.Step>) {
+    let key = s.jobs[j].run.key.clone()
+    let i: u64 = 0
+    while i < s.sites.len() && s.sites[i].key != key { i += 1 }
+    for x in steps {
+        match x {
+            .Phase { id, phase } => if i < s.sites.len() { s.sites[i].put(id, phase.clone()) }
+            .Failed { id, why } => {
+                if i < s.sites.len() { s.sites[i].put(id, .Still) }
+                s.jobs[j].failed.push((id.clone(), why.clone()))
+            }
+            .Over => {}
+        }
+    }
+}
+
+fn App.is_over(mut s: App, j: Job) {
+    let i: u64 = 0
+    while i < s.sites.len() && s.sites[i].key != j.run.key { i += 1 }
+    if i == s.sites.len() { return }
+    for id in j.ids { if !(s.sites[i].phase(id) is .Ready { .. }) { s.sites[i].put(id, .Still) } }
+    // Those that only waited for one that failed say nothing of their own.
+    for f in j.failed {
+        if f.1.is_empty() { continue }
+        let name = ""
+        for k in 0..j.ids.len() { if j.ids[k] == f.0 { name = j.names[k].clone() } }
+        let verb = match j.run.what {
+            .Start => "started"
+            .Stop => "stopped"
+            .Restart => "restarted"
+            .Pause => "paused"
+            .Resume => "resumed"
+            .Delete => "deleted"
+        }
+        let more = berth.act.plainly(f.1)
+        let n = j.failed.len()
+        if n > 1 {
+            let waited: u64 = 0
+            for g in j.failed { if g.1.is_empty() { waited += 1 } }
+            more = if waited < n - 1 {
+                "$more. ${n - 1} more had trouble"
+            } else if waited == 1 {
+                "$more. 1 more needs it"
+            } else {
+                "$more. The others need it"
+            }
+        }
+        s.say("$name could not be $verb", more, true)
+        if !(j.run.what is .Delete) { s.offer("See its logs", .GoBox { site: i, id: f.0.clone() }) }
+        return
+    }
+    match j.run.what {
+        .Stop => {
+            s.say("Stopped ${j.name}", "", false)
+            s.offer("Start again", .Do {
+                site: i, what: .Start, of: .These { ids: j.ids.clone(), name: j.name.clone() }
+            })
+        }
+        .Delete => s.say("Deleted ${j.name}", "Volumes are kept", false)
+        // The boxes show it.
+        _ => {}
+    }
+}
+
+// ---- notices ------------------------------------------------------------------------------------
+
+pub fn App.say(mut s: App, text: str, more: str, trouble: bool) {
+    let stays: u64 = if trouble { 15 } else { 7 }
+    s.notice = .Some(Notice {
+        text: text.clone(), more: more.clone(), trouble, until: s.ns + stays * SECOND
+    })
+}
+
+/// Something to press beside what was just said.
+fn App.offer(mut s: App, text: str, move go: Msg) {
+    let n = std.mem.replace(mut s.notice, .None)
+    if move n is .Some(note) {
+        note.offer = text.clone()
+        note.go = move go
+        s.notice = .Some(move note)
+    }
+}
+
+/// A short question to Podman has its answer.
+pub fn App.answered(mut s: App, call: berth.call.Call, a: berth.call.Answer) {
+    if call.to is .Job { nth, who } {
+        for j in 0..s.jobs.len() {
+            if s.jobs[j].run.nth != nth { continue }
+            let steps: Vec<berth.act.Step> = []
+            s.jobs[j].run.heard(who, a, s.ns, mut steps)
+            s.stepped(j, move steps)
+        }
+        let _ = s.tend()
+        return
+    }
+    let i: u64 = 0
+    while i < s.sites.len() && s.sites[i].key != call.key { i += 1 }
+    match call.to {
+        .Drop => s.dropped(a)
+        .Copy => s.copied_one(call.file, a)
+        _ if i == s.sites.len() => {}
+        .Details { id } => s.detailed(i, id, a)
+        .Images | .Volumes | .Disk => s.stored(i, call.to, a)
+        .Ping => {
+            let key = s.sites[i].key.clone()
+            s.own.ponged(key, if a.good { a.took } else { 0 })
+        }
+        _ => {}
+    }
+    s.settle()
+}
+
+// ---- outside berth ------------------------------------------------------------------------------
+
+/// The chosen container, if there is one.
+pub fn App.chosen(s: App) -> Option<berth.podman.Container> {
+    let i = s.sites[s.at].at()?
+    let j = s.sites[s.at].row_at()?
+    .Some(s.sites[s.at].projects[i].boxes[j].clone())
+}
+
+fn App.shell(mut s: App) {
+    if !(s.page is .Projects) { return }
+    if s.chosen() is .Some(c) && c.state is .Running { s.shell_in(s.at, c.id.clone()) }
+}
+
+fn App.shell_in(mut s: App, i: u64, id: str) {
+    if i < s.sites.len() { s.run_in_terminal("", berth.away.shell_in(s.sites[i].key, id)) }
+}
+
+fn App.run_in_terminal(mut s: App, folder: str, move command: Vec<str>) {
+    if s.still {
+        s.say("The demo opens nothing outside berth", "", false)
+        return
+    }
+    s.terminal = .Some((folder.clone(), move command))
+}
+
+/// The folder of a project, if berth has ever seen it.
+pub fn App.folder_of(s: App, i: u64, project: str) -> str {
+    if s.seen.folders.get_view(s.sites[i].key) is .Some(all) { all.get(project) ?? "" } else { "" }
+}
+
+fn App.show_folder(mut s: App, path: str) {
+    if s.still {
+        s.say("The demo opens nothing outside berth", "", false)
+        return
+    }
+    s.folder = path.clone()
+}
+
+/// Compose makes what the project's folder says, in a terminal, where it can be watched.
+fn App.compose_up(mut s: App, i: u64, project: str) {
+    if i >= s.sites.len() { return }
+    let folder = s.folder_of(i, project)
+    if folder.is_empty() { return }
+    let command = berth.away.compose_up(s.sites[i].key, folder)
+    s.run_in_terminal(if s.sites[i].here() { folder } else { "" }, move command)
+}
+
+/// S: stops what runs and starts what does not.
+fn App.start_stop(mut s: App) {
+    let live = false
+    if s.pane is .Boxes && s.chosen() is .Some(c) {
+        if c.state is .Paused {
+            s.do_to_chosen(.Resume)
+            return
+        }
+        live = !(c.state is .Stopped)
+    } else if s.sites[s.at].at() is .Some(i) { live = s.sites[s.at].projects[i].live() }
+    s.do_to_chosen(if live { .Stop } else { .Start })
+}
+
+/// What a key means: the project or the container, by where the keys are.
+fn App.do_to_chosen(mut s: App, what: berth.act.What) {
+    if !(s.page is .Projects) { return }
+    let of: Of = if s.pane is .Projects {
+        .Project { name: s.sites[s.at].project.clone() }
+    } else {
+        .Box { id: s.sites[s.at].row.clone() }
+    }
+    s.want(s.at, what, of)
+}

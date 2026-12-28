@@ -1,0 +1,271 @@
+/// What is asked of Podman only when somebody looks: a container closely, images, volumes, and how
+/// much they take of the disk.
+namespace berth.podman
+
+pub struct Mount {
+    /// The volume's name; empty for a folder of the computer.
+    pub volume: str = ""
+    pub from: str = ""
+    pub to: str = ""
+    pub writes: bool = false
+}
+
+pub struct Details {
+    pub id: str
+    pub image: str = ""
+    pub command: Vec<str> = []
+    pub folder: str = ""
+    pub user: str = ""
+    pub restart: str = ""
+    /// Name and value.
+    pub env: Vec<(str, str)> = []
+    pub mounts: Vec<Mount> = []
+    /// Name and address.
+    pub networks: Vec<(str, str)> = []
+    /// The containers that have to run before it, by their ids.
+    pub needs: Vec<str> = []
+    pub running: bool = false
+    pub exit: i64 = 0
+    /// `healthy`, `unhealthy`, `starting`, or nothing if it is never checked.
+    pub health: str = ""
+}
+
+priv const SECRETS: [str; 10] = [
+    "pass", "secret", "token", "key", "credential", "private", "auth", "dsn", "salt", "cookie"
+]
+
+/// What should not be read over a shoulder: by its name, or an address with a password in it.
+pub fn secret(name: str, value: str) -> bool {
+    if value.is_empty() { return false }
+    let low = berth.words.small(name)
+    for s in SECRETS { if low.contains(s) { return true } }
+    let parts = value.split("://")
+    if parts.len() < 2 { return false }
+    let who = parts[1].split("/")[0].split("@")
+    who.len() > 1 && who[0].contains(":")
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct RawDetails {
+    id: str
+    image_name: str = ""
+    path: str = ""
+    args: Option<Vec<str>> = .None
+    dependencies: Option<Vec<str>> = .None
+    mounts: Option<Vec<RawMount>> = .None
+    config: RawConfig
+    host_config: Option<RawHost> = .None
+    network_settings: Option<RawNets> = .None
+    state: RawState
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct RawMount {
+    @std.Json(rename: "Type")
+    kind: str = ""
+    name: str = ""
+    source: str = ""
+    destination: str = ""
+    @std.Json(rename: "RW")
+    writes: bool = false
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct RawConfig { env: Option<Vec<str>> = .None, working_dir: str = "", user: str = "" }
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct RawHost { restart_policy: Option<RawRestart> = .None }
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct RawRestart { name: str = "" }
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct RawNets { networks: Option<Map<str, RawNet>> = .None }
+
+@derive(std.Json)
+priv struct RawNet {
+    @std.Json(rename: "IPAddress")
+    address: str = ""
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct RawState {
+    running: bool = false, exit_code: i64 = 0, health: Option<RawHealth> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct RawHealth { status: str = "" }
+
+/// A container looked at closely; nothing if that is not what `json` tells of.
+pub fn details(json: [u8]) -> Option<Details> {
+    let r = try { std.json.decode_bytes<RawDetails>(json)? } catch { _ => return .None }
+    let d = Details {
+        id: r.id.clone()
+        image: r.image_name.clone()
+        folder: r.config.working_dir.clone()
+        user: r.config.user.clone()
+        running: r.state.running
+        exit: r.state.exit_code
+    }
+    if !r.path.is_empty() { d.command.push(r.path.clone()) }
+    if r.args is .Some(all) { for a in all { if !a.is_empty() { d.command.push(a.clone()) } } }
+    if r.dependencies is .Some(all) { d.needs = all.clone() }
+    if r.host_config is .Some(h) { if h.restart_policy is .Some(p) { d.restart = p.name.clone() } }
+    if r.state.health is .Some(h) { d.health = h.status.clone() }
+    if r.config.env is .Some(all) {
+        for e in all {
+            let at = e.find("=") ?? e.len()
+            d.env.push((e[..at].clone(), if at < e.len() { e[at + 1..].clone() } else { "" }))
+        }
+        d.env.sort_by { (a: (str, str), b: (str, str)) -> std.Ordering => a.0.cmp(b.0) }
+    }
+    if r.mounts is .Some(all) {
+        for m in all {
+            d.mounts.push(Mount {
+                volume: if m.kind == "volume" { m.name.clone() } else { "" }
+                from: m.source.clone()
+                to: m.destination.clone()
+                writes: m.writes
+            })
+        }
+    }
+    if r.network_settings is .Some(n) { if n.networks is .Some(all) {
+        for (name, net) in all.entries() { d.networks.push((name.clone(), net.address.clone())) }
+        d.networks.sort_by { (a: (str, str), b: (str, str)) -> std.Ordering => a.0.cmp(b.0) }
+    } }
+    .Some(move d)
+}
+
+pub struct Image {
+    pub id: str
+    pub names: Vec<str> = []
+    pub size: u64 = 0
+    /// Seconds since 1970.
+    pub made: i64 = 0
+    /// So many containers are made from it.
+    pub used: i64 = 0
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct RawImage {
+    id: str
+    repo_tags: Option<Vec<str>> = .None
+    size: i64 = 0
+    created: i64 = 0
+    containers: i64 = 0
+}
+
+pub fn images(json: [u8]) -> Option<Vec<Image>> {
+    let raw = try {
+        std.json.decode_bytes<Option<Vec<RawImage>>>(json)?
+    } catch { _ =>
+        return .None
+    }
+    let out: Vec<Image> = []
+    if raw is .Some(all) {
+        for r in all {
+            let names: Vec<str> = []
+            if r.repo_tags is .Some(tags) {
+                for t in tags { if !t.contains("<none>") { names.push(t.clone()) } }
+            }
+            out.push(Image {
+                id: r.id.clone()
+                names: move names
+                size: std.num.max(r.size, 0).to_u64()
+                made: r.created
+                used: r.containers
+            })
+        }
+    }
+    .Some(move out)
+}
+
+pub struct Volume {
+    pub name: str
+    /// Podman made up the name.
+    pub nameless: bool = false
+    pub project: str = ""
+    pub made: i64 = 0
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct RawVolume {
+    name: str, created_at: str = "", anonymous: bool = false, labels: Option<Map<str, str>> = .None
+}
+
+pub fn volumes(json: [u8]) -> Option<Vec<Volume>> {
+    let raw = try {
+        std.json.decode_bytes<Option<Vec<RawVolume>>>(json)?
+    } catch { _ =>
+        return .None
+    }
+    let out: Vec<Volume> = []
+    if raw is .Some(all) {
+        for r in all {
+            out.push(Volume {
+                name: r.name.clone()
+                nameless: r.anonymous || berth.words.number(r.name)
+                project: label(r.labels, "com.docker.compose.project", "io.podman.compose.project")
+                made: (moment(std.bytes.of_str(r.created_at)) ?? 0) / 1000
+            })
+        }
+    }
+    .Some(move out)
+}
+
+/// How much is on the disk.
+pub struct Disk {
+    /// All images together: what they share is counted once.
+    pub images: u64 = 0
+    /// Image, and how much would go with it.
+    pub own: Map<str, u64>
+    pub volumes: Map<str, u64>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct RawDisk {
+    images_size: i64 = 0
+    images: Option<Vec<RawOwn>> = .None
+    volumes: Option<Vec<RawTakes>> = .None
+}
+
+@derive(std.Json)
+priv struct RawOwn {
+    @std.Json(rename: "ImageID")
+    id: str
+    @std.Json(rename: "UniqueSize")
+    own: i64 = 0
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct RawTakes { volume_name: str, size: i64 = 0 }
+
+pub fn disk(json: [u8]) -> Option<Disk> {
+    let r = try { std.json.decode_bytes<RawDisk>(json)? } catch { _ => return .None }
+    let d = Disk {
+        images: std.num.max(r.images_size, 0).to_u64()
+        own: Map.new<str
+        u64>()
+        volumes: Map.new<str
+        u64>()
+    }
+    if r.images is .Some(all) {
+        for i in all { d.own.insert(i.id.clone(), std.num.max(i.own, 0).to_u64()) }
+    }
+    if r.volumes is .Some(all) {
+        for v in all { d.volumes.insert(v.volume_name.clone(), std.num.max(v.size, 0).to_u64()) }
+    }
+    .Some(move d)
+}

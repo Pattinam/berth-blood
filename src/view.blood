@@ -93,7 +93,16 @@ pub fn glyph(
     mut v: ui.View<berth.app.Msg>, key: str, state: berth.podman.State, colour: ui.Color,
     p: berth.theme.Palette,
 ) {
-    let st = match state {
+    v.rect(key, ui.Box {
+        style: v.style(state_look(state, colour, p)), w: fixed(p.u(15.0)), h: fixed(p.u(9.0))
+    })
+    v.decorative()
+}
+
+priv fn state_look(
+    state: berth.podman.State, colour: ui.Color, p: berth.theme.Palette,
+) -> ui.Style {
+    match state {
         .Running => ui.Style { bg: .Some(colour), radius: 2.0 }
         .Paused => ui.Style { bg: .Some(colour.with_alpha(0.5)), radius: 2.0 }
         .Moving => ui.Style {
@@ -101,8 +110,6 @@ pub fn glyph(
         }
         .Stopped => ui.Style { border_w: 1.0, border: .Some(p.ghost), radius: 2.0 }
     }
-    v.rect(key, ui.Box { style: v.style(st), w: fixed(p.u(15.0)), h: fixed(p.u(9.0)) })
-    v.decorative()
 }
 
 /// One of several side by side: a computer, or a choice in the settings. Its ground comes and
@@ -136,6 +143,108 @@ pub fn segment(
                 h: fixed(p.u(7.0))
             })
         }
+    }
+}
+
+/// A button: with a sign, words or both. `main`: the one that is meant most.
+pub fn button(
+    mut v: ui.View<berth.app.Msg>, key: str, sign: str, text: str, main: bool, hint: str,
+    p: berth.theme.Palette, move msg: berth.app.Msg,
+) {
+    let ink = if main { p.btnt } else { p.ink }
+    let st = v.style(ui.Style {
+        bg: .Some(if main { p.btn } else { p.raise }),
+        hover_bg: .Some(if main { berth.theme.mix(p.btn, p.ground, 0.88) } else { p.sel })
+        border_w: 1.0, border: .Some(if main { p.btn } else { p.line }), radius: 8.0
+        pad: ui.Insets.xy(if text.is_empty() { 0.0 } else { p.u(13.0) }, 0.0)
+    })
+    v.row(key, ui.Box {
+        w: if text.is_empty() { fixed(p.u(34.0)) } else { .Hug }
+        h: fixed(p.u(34.0))
+        align: .Center
+        justify: .Center
+        gap: p.u(8.0)
+        style: st
+    }) { mut v =>
+        v.on_click(move msg)
+        if !sign.is_empty() {
+            icon(mut v, "sign", sign, 17.0, if main { p.btnt } else { p.soft }, p)
+        }
+        if !text.is_empty() { say(mut v, "text", text, p, 13.5, berth.theme.MEDIUM, ink) }
+        if !hint.is_empty() && main {
+            say(
+                mut v, "key", hint, p, 11.5, berth.theme.REGULAR,
+                berth.theme.mix(p.btnt, p.btn, 0.7),
+            )
+        } else if !hint.is_empty() {
+            berth.view.key(mut v, "key", hint, p)
+        }
+    }
+}
+
+/// A small one without a frame, in a list or a corner.
+pub fn tap(
+    mut v: ui.View<berth.app.Msg>, key: str, sign: str, size: f32, label: str, hover: ui.Color,
+    p: berth.theme.Palette, move msg: berth.app.Msg,
+) {
+    v.row(key, ui.Box {
+        w: fixed(p.u(size))
+        h: fixed(p.u(size))
+        align: .Center
+        justify: .Center
+        style: v.style(ui.Style { hover_bg: .Some(hover), radius: 7.0 })
+    }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        icon(mut v, "sign", sign, 17.0, p.soft, p)
+    }
+}
+
+/// One of several words side by side.
+pub fn chip(
+    mut v: ui.View<berth.app.Msg>,
+    key: str,
+    text: str,
+    on: bool,
+    size: f32,
+    p: berth.theme.Palette,
+    move msg: berth.app.Msg,
+) {
+    v.row(key, ui.Box {
+        w: .Hug
+        h: fixed(p.u(size * 1.9))
+        align: .Center
+        style: v.style(ui.Style {
+            bg: if on { .Some(p.sel) } else { .None }
+            hover_bg: .Some(if on { p.sel } else { p.hover() })
+            radius: 6.0
+            pad: ui.Insets.xy(p.u(9.0), 0.0)
+        })
+    }) { mut v =>
+        v.on_click(move msg)
+        say(mut v, "text", text, p, size, berth.theme.MEDIUM, if on { p.ink } else { p.soft })
+    }
+}
+
+/// A box to search with: the glass, and the field that `f` puts beside it.
+pub fn search(
+    mut v: ui.View<berth.app.Msg>, wide: f32, high: f32, p: berth.theme.Palette,
+    f: |mut ui.View<berth.app.Msg>| -> (),
+) {
+    v.row("search", ui.Box {
+        w: if wide > 0.0 { fixed(p.u(wide)) } else { .Fill }
+        h: fixed(p.u(high))
+        align: .Center
+        style: v.style(ui.Style {
+            bg: .Some(p.hover())
+            radius: 7.0
+            pad: ui.Insets { left: p.u(8.0), right: p.u(4.0), top: 0.0, bottom: 0.0 }
+        })
+    }) { mut v =>
+        icon(mut v, "sign", "search", 16.0, p.faint, p)
+        f(mut v)
+        v.on_key(.Escape, ui.Mods {}, berth.app.Msg.Leave { clear: true })
+        v.on_key(.Enter, ui.Mods {}, berth.app.Msg.Leave { clear: false })
     }
 }
 
@@ -214,9 +323,20 @@ priv fn bar(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
                 )
             }
         }
+        v.row("pages", ui.Box { w: .Hug, gap: p.u(2.0) }) { mut v =>
+            let all: [(berth.app.Page, str)] = [
+                (.Projects, "Projects"), (.Store { kind: .Images }, "Images"),
+                (.Store { kind: .Volumes }, "Volumes")
+            ]
+            for i in 0..3u64 {
+                page_tab(mut v, i, all[i].1, s.page == all[i].0, p, .ToPage { page: all[i].0 })
+            }
+        }
         air(mut v, "air")
+        // In a narrow window only the glass is left of it, which says enough.
+        let tight = s.w / p.k < 1010.0
         v.row("find", ui.Box {
-            w: fixed(p.u(330.0))
+            w: if tight { .Hug } else { fixed(p.u(std.num.clamp(s.w / p.k - 760.0, 230.0, 330.0))) }
             h: fixed(p.u(32.0))
             align: .Center
             gap: p.u(9.0)
@@ -230,6 +350,7 @@ priv fn bar(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
             v.on_click(berth.app.Msg.Find)
             v.describe_click_label("Find anything, or run a command")
             icon(mut v, "sign", "search", 17.0, p.faint, p)
+            if tight { return }
             cut(
                 mut v, "words", "Find anything, or run a command", .Fill, p, 13.5,
                 berth.theme.REGULAR, p.faint,
@@ -247,6 +368,27 @@ priv fn bar(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
             v.describe_click_label("Settings")
             icon(mut v, "sign", "settings", 19.0, p.soft, p)
         }
+    }
+}
+
+priv fn page_tab(
+    mut v: ui.View<berth.app.Msg>, i: u64, name: str, on: bool, p: berth.theme.Palette,
+    move msg: berth.app.Msg,
+) {
+    let t = v.spring("page$i", if on { 1.0 } else { 0.0 }, TOGGLE)
+    v.row_at("page", i, ui.Box {
+        w: .Hug
+        h: fixed(p.u(32.0))
+        align: .Center
+        style: v.style(ui.Style {
+            bg: .Some(p.panel.scale_alpha(t))
+            hover_bg: .Some(if on { p.panel } else { p.hover() })
+            radius: 8.0
+            pad: ui.Insets.xy(p.u(11.0), 0.0)
+        })
+    }) { mut v =>
+        v.on_click(move msg)
+        say(mut v, "text", name, p, 13.5, berth.theme.MEDIUM, berth.theme.mix(p.ink, p.soft, t))
     }
 }
 
@@ -306,7 +448,7 @@ priv fn stack(
             st.at(col, row - 1) == me,
             st.at(col, row + 1) == me,
         )
-        let state = s.sites[site].projects[q].boxes[who].state
+        let state = s.sites[site].state(s.sites[site].projects[q].boxes[who])
         let shown: f32 = 1.0
         if s.falling > v.now_ns && s.prefs.motion
             && s.sites[site].use_at(s.sites[site].projects[q].boxes[who].id) is .Some(u) {
@@ -371,7 +513,7 @@ priv fn stack(
     let high = 17.0 * p.k
     for who in 0..s.sites[site].projects[q].boxes.len() {
         let .Some(at) = st.sign(who) else { continue }
-        let state = s.sites[site].projects[q].boxes[who].state
+        let state = s.sites[site].state(s.sites[site].projects[q].boxes[who])
         let up = state is .Running && s.sites[site].known(s.sites[site].projects[q].boxes[who].id)
         if !up && !(state is .Stopped) { continue }
         let name = s.sites[site].projects[q].shorts[who].clone()
@@ -407,35 +549,28 @@ priv fn takes(live: bool, used: u64) -> str {
     if !live { "stopped" } else if used == 0 { "" } else { berth.words.memory(used) }
 }
 
-pub fn piles(s: berth.app.App) -> Vec<berth.deck.Pile> {
-    let site = s.at
-    let out: Vec<berth.deck.Pile> = []
-    for q in s.sites[site].projects {
-        let over = berth.words.letters(q.name).to_f32() * 8.2 + 60.0
-        out.push(berth.deck.Pile {
-            live: q.live()
-            bytes: [
-                if s.sites[site].use_at(c.id) is .Some(i) { s.sites[site].uses[i].boxed } else { 0 }
-                for c in q.boxes
-            ]
-            words: std.num.max(over, if q.live() { 100.0 } else { 60.0 })
-        })
-    }
-    out
-}
-
 priv fn deck(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
     let p = s.pal
     let site = s.at
     // The figures at the right end, and the air before them.
-    let plan = berth.deck.plan(piles(s), v.vp().w / p.k - 230.0, s.prefs.unit)
+    let plan = s.deck()
+    let first = std.num.min(s.slide, std.num.max(plan.stacks.len(), 1) - 1)
+    let (more, next) = plan.hidden(first, s.deck_wide())
     // While boxes come down every picture is a new one.
     let _ = v.spring("falling", (s.falling % 1000000).to_f32(), DIALOG)
     v.row("deck", ui.Box {
         h: fixed(p.u(berth.app.DECK)), pad: ui.Insets.xy(p.u(20.0), 0.0)
     }) { mut v =>
-        v.row("stacks", ui.Box { w: .Fill, h: .Fill, gap: std.f32.round(26.0 * p.k) }) { mut v =>
-            for st in plan.stacks {
+        v.row("stacks", ui.Box {
+            w: .Fill
+            h: .Fill
+            gap: std.f32.round(26.0 * p.k)
+            style: v.style(ui.Style { clip_children: true })
+        }) { mut v =>
+            for nth in first..plan.stacks.len() {
+                let st = plan.stacks[nth]
+                // Past the edge there is nothing to see.
+                if st.x - plan.stacks[first].x > s.deck_wide() { break }
                 let q = s.sites[site].projects[st.of]
                 let colour = p.project(s.colour(q.name))
                 let (up, n) = (q.up(), q.boxes.len())
@@ -522,14 +657,95 @@ priv fn deck(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
                     p.soft,
                 )
             }
-            if plan.out > 0 {
-                say(
-                    mut v, "out", "${plan.out} more in the list", p, 13.5, berth.theme.REGULAR,
-                    p.soft,
+            if more > 0 || first > 0 {
+                v.spacer("over more", fixed(0.0), fixed(p.u(4.0)))
+                chip(
+                    mut v, "more", if more > 0 { "Show $more more" } else { "Back to the first" },
+                    true, 12.5, p, .Slide { to: if more > 0 { next } else { 0 } },
                 )
             }
         }
     }
+}
+
+/// In MB; what takes next to nothing is seen all the same.
+priv fn boxed(s: berth.app.App, id: str) -> u64 {
+    if s.sites[s.at].use_at(id) is .Some(u) {
+        std.num.max(s.sites[s.at].uses[u].boxed >> 20, 16)
+    } else {
+        16
+    }
+}
+
+/// The deck on one line, beside an open container and in a low window: every project a row of
+/// boxes, each as wide as its memory.
+priv fn quay(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    let site = s.at
+    let (mb, many) = (0u64, 0u64)
+    for q in s.sites[site].projects {
+        if q.boxes.is_empty() { continue }
+        many += 1
+        for i in 0..q.boxes.len() { mb += boxed(s, q.boxes[i].id) }
+    }
+    let room = s.w / p.k - 40.0 - 130.0
+    // So wide that all of it fits, but a little is not made to look like much.
+    let scale = std.num.clamp(
+        (room - many.to_f32() * 26.0) / std.num.max(mb, 1).to_f32(), 0.02, 0.24,
+    )
+    v.row("quay", ui.Box {
+        h: fixed(p.u(berth.app.QUAY))
+        gap: p.u(22.0)
+        pad: ui.Insets { left: p.u(20.0), right: p.u(20.0), top: p.u(4.0), bottom: 0.0 }
+    }) { mut v =>
+        v.row("rows", ui.Box {
+            w: .Fill, h: .Fill, gap: p.u(26.0), style: v.style(ui.Style { clip_children: true })
+        }) { mut v =>
+            for q in s.sites[site].projects {
+                if q.boxes.is_empty() { continue }
+                let colour = p.project(s.colour(q.name))
+                v.col(q.name, ui.Box { w: .Hug, h: .Fill, gap: p.u(6.0) }) { mut v =>
+                    v.on_click(berth.app.Msg.Project { name: q.name.clone() })
+                    v.row("over", ui.Box { w: .Hug, gap: p.u(8.0), align: .Baseline }) { mut v =>
+                        say(mut v, "name", q.name, p, 14.0, berth.theme.SEMIBOLD, p.ink)
+                        say(
+                            mut v, "takes", takes(q.live(), s.sites[site].used(q)), p, 13.5,
+                            berth.theme.REGULAR, p.soft,
+                        )
+                    }
+                    v.row("boxes", ui.Box { w: .Hug, gap: p.u(2.0) }) { mut v =>
+                        for i in 0..q.boxes.len() {
+                            piece(
+                                mut v, i, s.sites[site].state(q.boxes[i]), colour,
+                                std.num.max(boxed(s, q.boxes[i].id).to_f32() * scale, 4.0), p,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        let room = s.sites[site].room
+        if room.memory > 0 {
+            say(
+                mut v,
+                "free",
+                "${berth.words.tenth(room.free.to_f64() / 1073741824.0)} GB free",
+                p,
+                13.5,
+                berth.theme.REGULAR,
+                p.soft,
+            )
+        }
+    }
+}
+
+priv fn piece(
+    mut v: ui.View<berth.app.Msg>, i: u64, state: berth.podman.State, colour: ui.Color, wide: f32,
+    p: berth.theme.Palette,
+) {
+    v.row_ix(i, ui.Box {
+        w: fixed(p.u(wide)), h: fixed(p.u(11.0)), style: v.style(state_look(state, colour, p))
+    }) { mut _v => }
 }
 
 // ---- the projects -------------------------------------------------------------------------------
@@ -577,10 +793,14 @@ priv fn side(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
                             berth.theme.SEMIBOLD, p.soft,
                         )
                     } else {
-                        cut(
-                            mut v, "name", s.sites[site].empty[i - n - 1], .Fill, p, 13.5,
-                            berth.theme.REGULAR, p.soft,
-                        )
+                        let name = s.sites[site].empty[i - n - 1].clone()
+                        cut(mut v, "name", name, .Fill, p, 13.5, berth.theme.REGULAR, p.soft)
+                        // Known only if berth has seen it with containers.
+                        if !s.folder_of(site, name).is_empty() {
+                            chip(mut v, "start", "Start", false, 13.0, p, .Compose {
+                                site, name: name.clone()
+                            })
+                        }
                     }
                 }
             }
@@ -618,7 +838,7 @@ priv fn project_row(s: berth.app.App, mut v: ui.View<berth.app.Msg>, i: u64, hig
         for r in 0..(q.boxes.len() + along - 1) / along {
             v.row_at("boxes", r, ui.Box { h: fixed(p.u(12.0)), gap: p.u(3.0) }) { mut v =>
                 for j in r * along..std.num.min((r + 1) * along, q.boxes.len()) {
-                    glyph(mut v, q.boxes[j].id, q.boxes[j].state, colour, p)
+                    glyph(mut v, q.boxes[j].id, s.sites[s.at].state(q.boxes[j]), colour, p)
                 }
             }
         }
@@ -633,6 +853,18 @@ pub fn everywhere(mut v: ui.View<berth.app.Msg>) {
     v.key(.Char { ch: 'q' }, ctrl, berth.app.Msg.Quit)
     v.key(.Char { ch: 'p' }, ctrl, berth.app.Msg.Find)
     v.key(.Char { ch: ',' }, ctrl, berth.app.Msg.Settings)
+    v.key(.Char { ch: 'w' }, ctrl, berth.app.Msg.CloseWindow)
+    v.key(.Char { ch: 'f' }, ctrl, berth.app.Msg.Search)
+    v.key(.Char { ch: '0' }, ctrl, berth.app.Msg.TextBy { by: 0 })
+    v.key(.Char { ch: '-' }, ctrl, berth.app.Msg.TextBy { by: -1 })
+    // Plus is above the equals sign on many keyboards.
+    for ch in [43u32, 61u32] {
+        for shift in [false, true] {
+            v.key(.Char { ch }, ui.Mods { cmd: true, shift }, berth.app.Msg.TextBy { by: 1 })
+        }
+    }
+    v.key(.PageDown, ui.Mods {}, berth.app.Msg.PageBy { by: 1.0 })
+    v.key(.PageUp, ui.Mods {}, berth.app.Msg.PageBy { by: -1.0 })
     v.key(.Escape, ui.Mods {}, berth.app.Msg.Back)
 }
 
@@ -643,19 +875,29 @@ pub fn draw(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
     }) { mut v =>
         everywhere(mut v)
         let none = ui.Mods {}
-        for (c, m) in [
-            (106u32, berth.app.Msg.Down), (107u32, berth.app.Msg.Up), (104u32, berth.app.Msg.Left),
-            (108u32, berth.app.Msg.Right), (103u32, berth.app.Msg.G),
-            (47u32, berth.app.Msg.SearchLogs), (109u32, berth.app.Msg.NextSite),
-            (111u32, berth.app.Msg.OpenOne)
-        ] {
-            v.key(.Char { ch: c }, none, m.clone())
-        }
+        for (c, m) in [(106u32, berth.app.Msg.Down), (
+            107u32, berth.app.Msg.Up,
+        ), (104u32, berth.app.Msg.Left), (108u32, berth.app.Msg.Right), (103u32, berth.app.Msg.G), (
+            47u32, berth.app.Msg.Search,
+        ), (109u32, berth.app.Msg.NextSite), (111u32, berth.app.Msg.OpenOne),
+            (115u32, berth.app.Msg.StartStop), (114u32, berth.app.Msg.Chosen { what: .Restart }), (
+                112u32, berth.app.Msg.PauseKey,
+            ), (100u32, berth.app.Msg.Delete), (46u32, berth.app.Msg.Menu { project: false }),
+            (117u32, berth.app.Msg.TakeOffer), (116u32, berth.app.Msg.Shell), (
+                102u32, berth.app.Msg.Folder,
+            ), (99u32, berth.app.Msg.CopyPicked), (118u32, berth.app.Msg.RevealAll),
+            (91u32, berth.app.Msg.Span { by: -1 }), (93u32, berth.app.Msg.Span { by: 1 }),
+            (49u32, berth.app.Msg.ToPage { page: .Projects }), (50u32, berth.app.Msg.ToPage {
+                page: .Store { kind: .Images }
+            }), (51u32, berth.app.Msg.ToPage { page: .Store { kind: .Volumes } })] {
+                v.key(.Char { ch: c }, none, m.clone())
+            }
         for (k, m) in [
             (ui.KeyIn.Down, berth.app.Msg.Down), (ui.KeyIn.Up, berth.app.Msg.Up),
             (ui.KeyIn.Left, berth.app.Msg.Left), (ui.KeyIn.Right, berth.app.Msg.Right),
             (ui.KeyIn.Home, berth.app.Msg.First), (ui.KeyIn.End, berth.app.Msg.Last),
-            (ui.KeyIn.Enter, berth.app.Msg.Enter)
+            (ui.KeyIn.Enter, berth.app.Msg.Enter), (ui.KeyIn.Tab, berth.app.Msg.NextTab),
+            (ui.KeyIn.Space, berth.app.Msg.Pick), (ui.KeyIn.Delete, berth.app.Msg.Delete)
         ] {
             v.key(k, none, m.clone())
         }
@@ -664,20 +906,31 @@ pub fn draw(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
         v.key(.Char { ch: 'l' }, ui.Mods { shift: true }, berth.app.Msg.Aside { by: 20 })
         v.col("page", ui.Box { h: .Fill }) { mut v =>
             bar(s, mut v)
-            deck(s, mut v)
+            if !(s.page is .Projects) {
+                berth.disk.page(s, mut v)
+                return
+            }
+            if s.folded() { quay(s, mut v) } else { deck(s, mut v) }
             v.row("body", ui.Box {
                 h: .Fill
                 gap: p.u(12.0)
                 pad: ui.Insets { left: p.u(20.0), right: p.u(20.0), top: 0.0, bottom: p.u(20.0) }
             }) { mut v =>
                 side(s, mut v)
-                berth.page.project(s, mut v)
+                let (list, open) = s.widths()
+                if list > 0.0 { berth.page.project(s, mut v, list) }
+                if open > 0.0 { berth.opened.panel(s, mut v, open) }
             }
         }
+        if s.notice is .Some(_) { berth.sheet.notice(s, mut v) }
         let set = v.spring("settings", if s.settings { 1.0 } else { 0.0 }, DIALOG)
-        if set > 0.004 { berth.sheet.settings(s, mut v, set) }
+        if s.settings || set > 0.004 { berth.sheet.settings(s, mut v, set) }
         let find = v.spring("finder", if s.finder { 1.0 } else { 0.0 }, POP)
-        if find > 0.004 { berth.sheet.finder(s, mut v, find) }
+        if s.finder || find > 0.004 { berth.sheet.finder(s, mut v, find) }
+        // Drawn from the first picture on, though nothing of them is seen in it: the cursor goes
+        // there.
+        let ask = v.spring("ask", if s.ask is .Some(_) { 1.0 } else { 0.0 }, DIALOG)
+        if s.ask is .Some(_) || ask > 0.004 { berth.sheet.question(s, mut v, ask) }
     }
 }
 

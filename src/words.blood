@@ -39,6 +39,99 @@ pub fn about(seconds: i64) -> str {
     if seconds >= 3600 && seconds < 86400 { "${seconds / 3600} h" } else { long(seconds) }
 }
 
+/// A moment of local time, in seconds, as a part of a file's name.
+pub fn stamp(seconds: i64) -> str {
+    std.time.format_civil(
+        std.time.at_offset(std.time.Timestamp { ns: seconds * 1_000_000_000 }, 0),
+        "%Y-%m-%d-%H%M%S",
+    )
+}
+
+/// How long ago, by its largest part: days, months, years.
+pub fn ago(seconds: i64) -> str {
+    let d = seconds / 86400
+    if d < 1 {
+        "${about(seconds)} ago"
+    } else if d == 1 {
+        "yesterday"
+    } else if d < 60 {
+        "$d days ago"
+    } else if d < 730 {
+        "${d / 30} months ago"
+    } else {
+        "${d / 365} years ago"
+    }
+}
+
+/// A short time, in microseconds, as exactly as it is worth.
+pub fn quick(us: u64) -> str {
+    let ms = us.to_f64() / 1000.0
+    if ms >= 999.5 {
+        "${tenth(ms / 1000.0)} s"
+    } else if ms >= 9.95 {
+        "${(ms + 0.5).to_u64()} ms"
+    } else {
+        "${tenth(ms)} ms"
+    }
+}
+
+/// Time of the processor, in milliseconds.
+pub fn spent(ms: u64) -> str {
+    if ms < 60_000 { "${tenth(ms.to_f64() / 1000.0)} s" } else { long((ms / 1000).to_i64()) }
+}
+
+/// So many bytes in a second.
+pub fn rate(bytes: f32) -> str {
+    let k = bytes.to_f64() / 1024.0
+    if k >= 1000.0 {
+        "${tenth(k / 1024.0)} MB/s"
+    } else if k >= 10.0 {
+        "${(k + 0.5).to_u64()} KB/s"
+    } else if k >= 0.05 {
+        "${tenth(k)} KB/s"
+    } else {
+        "0 KB/s"
+    }
+}
+
+/// Only a long number, as Podman makes them up.
+pub fn number(name: str) -> bool {
+    if name.len() != 64 { return false }
+    for b in std.bytes.of_str(name) { if !std.text.is_ascii_hexdigit(b) { return false } }
+    true
+}
+
+/// A name as it is, and one that is only a long number by its beginning.
+pub fn short(name: str) -> str { if number(name) { name[..12].clone() } else { name.clone() } }
+
+/// The first `n` letters.
+pub fn first(text: str, n: u64) -> str {
+    let k: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) & 0xC0u8 == 0x80u8 { continue }
+        if k == n { return text[..i].clone() }
+        k += 1
+    }
+    text.clone()
+}
+
+/// What holds a database, as far as names tell.
+pub fn database(name: str) -> bool {
+    let low = small(name)
+    for s in [
+        "postgres", "pgdata", "pgvector", "mongo", "mysql", "maria", "influx", "redis", "valkey",
+        "sqlite", "clickhouse", "opensearch", "elastic", "database"
+    ] {
+        if low.contains(s) { return true }
+    }
+    for w in low.replace(
+        "_", "-",
+    ).replace("/", "-").replace(".", "-").replace(":", "-").split("-") {
+        if w == "db" || w == "pg" { return true }
+    }
+    false
+}
+
 /// How a container is, and whether that needs a look.
 pub fn state(c: berth.podman.Container, now: i64) -> (str, bool) {
     match c.state {
@@ -140,4 +233,12 @@ pub fn clock(ms: i64, offset: i64, now: i64) -> str {
     } else {
         "${a.date.day.to_u64()} ${std.time.format_civil(a, "%b %H:%M")}"
     }
+}
+
+/// The hour alone, for the graph; with the seconds if it is short.
+pub fn hour(ms: i64, offset: i64, seconds: bool) -> str {
+    std.time.format_civil(
+        std.time.at_offset(std.time.Timestamp { ns: ms * 1_000_000 }, offset),
+        if seconds { "%H:%M:%S" } else { "%H:%M" },
+    )
 }

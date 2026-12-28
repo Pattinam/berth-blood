@@ -1,0 +1,418 @@
+/// Starting, stopping and deleting containers: one, or all of a project in the order they need
+/// each other.
+///
+/// A `Run` never waits and touches nothing outside. It is told of answers and of the time, and says
+/// what to ask next and how far each container is.
+namespace berth.act
+
+@derive(Copy, Eq, Show)
+pub enum What {
+    Start
+    Stop
+    Restart
+    Pause
+    Resume
+    /// The container goes. Its volumes stay.
+    Delete
+}
+
+pub fn What.name(w: What) -> str {
+    match w {
+        .Start => "Start"
+        .Stop => "Stop"
+        .Restart => "Restart"
+        .Pause => "Pause"
+        .Resume => "Resume"
+        .Delete => "Delete"
+    }
+}
+
+pub fn What.icon(w: What) -> str {
+    match w {
+        .Start | .Resume => "play"
+        .Stop => "stop"
+        .Restart => "refresh-cw"
+        .Pause => "pause"
+        .Delete => "trash"
+    }
+}
+
+/// Where a container is on its way.
+@derive(Eq)
+pub enum Phase {
+    /// Until the container with this id is ready.
+    Waits { on: str }
+    Starting
+    Stopping
+    Deleting
+    /// It took so many nanoseconds, and it was then.
+    Ready { took: u64, at: u64 }
+    /// It is where it was going, and there is nothing more to say.
+    Still
+}
+
+pub fn Phase.busy(p: Phase) -> bool { !(p is .Ready { .. } | .Still) }
+
+pub enum Step {
+    Phase { id: str, phase: Phase }
+    /// Without a reason: one that it needs failed.
+    Failed { id: str, why: str }
+    /// All of it is over.
+    Over
+}
+
+const MS: u64 = 1_000_000
+/// How long a container may take to be healthy before those that wait for it start all the same:
+/// Podman knows that they need it, but not whether it has to be healthy.
+const PATIENCE: u64 = 90_000_000_000
+/// Podman may stop a container, fail to put its network away, and leave it lying there; a little
+/// later it goes. Tried again after so long.
+const REST: [u64; 3] = [300, 1000, 2500]
+
+/// What one container of a run is at.
+@derive(Copy, Eq)
+priv enum At {
+    /// Its needs are asked for.
+    Needs
+    ToStop
+    Stopping
+    /// Podman would not stop it. Maybe it has stopped all the same.
+    Unsure
+    Deleting
+    DeleteAgain
+    ToStart
+    Starting
+    Looking
+    LookAgain
+    /// It runs; one that ends at once does so for a moment too.
+    Sure
+    Turning
+    Ready
+    Failed
+}
+
+priv struct One {
+    id: str
+    /// Those of the run that it needs, by their places.
+    needs: Vec<u64> = []
+    at: At
+    /// An answer is on its way.
+    asked: bool = false
+    begun: u64 = 0
+    took: u64 = 0
+    /// Nothing is done before then.
+    rest: u64 = 0
+    tries: u64 = 0
+    /// Whom it was last said to wait for.
+    told: i64 = -1
+    why: str = ""
+}
+
+pub struct Run {
+    pub nth: u64
+    pub key: str
+    pub what: What
+    all: Vec<One>
+    /// The half of it that starts.
+    starts: bool = false
+    pub over: bool = false
+}
+
+pub fn Run.new(nth: u64, key: str, what: What, ids: Vec<str>) -> Run {
+    let first: At = if what is .Pause | .Resume {
+        .Turning
+    } else if ids.len() > 1 {
+        .Needs
+    } else if what is .Start {
+        .ToStart
+    } else {
+        .ToStop
+    }
+    Run {
+        nth
+        key: key.clone()
+        what
+        starts: what is .Start
+        all: [One { id: id.clone(), at: first } for id in ids]
+    }
+}
+
+priv fn Run.call(r: Run, i: u64, how: str, rest: str) -> berth.call.Call {
+    berth.call.Call {
+        key: r.key.clone()
+        how: how.clone()
+        path: "/containers/${berth.http.part(r.all[i].id)}$rest"
+        to: .Job { nth: r.nth, who: i }
+    }
+}
+
+priv fn Run.tell(r: Run, i: u64, move phase: Phase, mut steps: Vec<Step>) {
+    steps.push(.Phase { id: r.all[i].id.clone(), phase: move phase })
+}
+
+priv fn Run.fail(mut r: Run, i: u64, why: str, mut steps: Vec<Step>) {
+    r.all[i].at = .Failed
+    r.all[i].why = why.clone()
+    steps.push(.Failed { id: r.all[i].id.clone(), why: why.clone() })
+}
+
+/// Nothing is on its way and nothing rests. If nothing could begin either, there is a circle, and
+/// it has to be cut somewhere.
+priv fn Run.stuck(r: Run) -> bool {
+    for o in r.all { if !(o.at is .ToStop | .ToStart | .Ready | .Failed) { return false } }
+    true
+}
+
+/// Says what can be asked now. It is called when the run begins, after each answer, and when a rest
+/// is over.
+pub fn Run.go(mut r: Run, now: u64, mut out: Vec<berth.call.Call>, mut steps: Vec<Step>) {
+    if r.over { return }
+    let n = r.all.len()
+    // What needs what is known of all, or of none.
+    for i in 0..n { if r.all[i].at is .Needs && !r.all[i].asked {
+        r.all[i].asked = true
+        out.push(r.call(i, "GET", "/json"))
+    } }
+    for o in r.all { if o.at is .Needs { return } }
+
+    // One that ends may let another go: until nothing moves.
+    let moved = true
+    let cut = false
+    while moved {
+        moved = false
+        for i in 0..n {
+            if r.all[i].asked || now < r.all[i].rest { continue }
+            match r.all[i].at {
+                .ToStop => {
+                    // Those that need it stop before it.
+                    let held = false
+                    for o in r.all {
+                        if o.needs.contains(i)
+                            && o.at is .ToStop | .Stopping | .Unsure | .Deleting | .DeleteAgain {
+                            held = true
+                        }
+                    }
+                    if held && !cut { continue }
+                    cut = false
+                    r.all[i].at = .Stopping
+                    r.tell(i, .Stopping, mut steps)
+                    r.post(i, "POST", "/stop", mut out)
+                }
+                .DeleteAgain => {
+                    r.all[i].at = .Deleting
+                    r.post(i, "DELETE", "?v=false", mut out)
+                }
+                .ToStart => {
+                    let (lost, on) = (false, -1i64)
+                    for j in r.all[i].needs {
+                        if r.all[j].at is .Failed {
+                            lost = true
+                        } else if !(r.all[j].at is .Ready) && on < 0 {
+                            on = j.to_i64()
+                        }
+                    }
+                    if lost {
+                        r.fail(i, "", mut steps)
+                        moved = true
+                        continue
+                    }
+                    if on >= 0 && !cut {
+                        if r.all[i].told != on {
+                            r.all[i].told = on
+                            r.tell(i, .Waits { on: r.all[on.to_u64()].id.clone() }, mut steps)
+                        }
+                        continue
+                    }
+                    cut = false
+                    r.all[i].at = .Starting
+                    r.all[i].begun = now
+                    r.tell(i, .Starting, mut steps)
+                    r.post(i, "POST", "/start", mut out)
+                }
+                .LookAgain | .Sure => {
+                    if r.all[i].at is .LookAgain { r.all[i].at = .Looking }
+                    r.post(i, "GET", "/json", mut out)
+                }
+                .Turning => r.post(
+                    i, "POST", if r.what is .Pause { "/pause" } else { "/unpause" }, mut out,
+                )
+                _ => {}
+            }
+        }
+        // All have stopped: those that did may start again.
+        let done = true
+        for o in r.all { if !(o.at is .Ready | .Failed) { done = false } }
+        if !done {
+            if !moved && r.stuck() {
+                cut = true
+                moved = true
+            }
+            continue
+        }
+        if r.what is .Restart && !r.starts {
+            r.starts = true
+            for i in 0..n { if r.all[i].at is .Ready {
+                r.all[i].at = .ToStart
+                moved = true
+            } }
+        }
+        if !moved {
+            r.over = true
+            steps.push(.Over)
+        }
+    }
+}
+
+priv fn Run.post(mut r: Run, i: u64, how: str, rest: str, mut out: Vec<berth.call.Call>) {
+    r.all[i].asked = true
+    out.push(r.call(i, how, rest))
+}
+
+/// The answer to what was last asked for container `i`.
+pub fn Run.heard(mut r: Run, i: u64, a: berth.call.Answer, now: u64, mut steps: Vec<Step>) {
+    if i >= r.all.len() || r.over { return }
+    r.all[i].asked = false
+    match r.all[i].at {
+        .Needs => {
+            r.all[i].at = if r.starts { .ToStart } else { .ToStop }
+            if a.good && berth.podman.details(a.body) is .Some(d) {
+                for j in 0..r.all.len() {
+                    if j != i && d.needs.contains(r.all[j].id) { r.all[i].needs.push(j) }
+                }
+            }
+        }
+        .Stopping => if a.good { r.stopped(i, mut steps) } else {
+            // Podman may fail to put a network away, and the container has stopped all the same:
+            // that is what was asked for.
+            r.all[i].at = .Unsure
+            r.all[i].why = a.why.clone()
+            r.all[i].asked = false
+        }
+        .Unsure => if a.good && berth.podman.details(a.body) is .Some(d) && !d.running {
+            r.stopped(i, mut steps)
+        } else {
+            let why = r.all[i].why.clone()
+            r.fail(i, why, mut steps)
+        }
+        .Deleting => {
+            let why = if a.good { left_lying(a.body) } else { a.why.clone() }
+            let low = berth.words.small(why)
+            if why.is_empty() || low.contains("no such container") { r.ready(i, mut steps) }
+            // Others need it: that does not change by waiting.
+            else if !low.contains("network") || r.all[i].tries >= REST.len() {
+                r.fail(i, why, mut steps)
+            } else {
+                r.all[i].at = .DeleteAgain
+                r.all[i].rest = now + REST[r.all[i].tries] * MS
+                r.all[i].tries += 1
+            }
+        }
+        .Starting => if a.good { r.all[i].at = .LookAgain } else { r.fail(i, a.why, mut steps) }
+        .Looking | .Sure => r.look(i, a, now, mut steps)
+        .Turning => if a.good { r.ready(i, mut steps) } else { r.fail(i, a.why, mut steps) }
+        _ => {}
+    }
+}
+
+priv fn Run.look(mut r: Run, i: u64, a: berth.call.Answer, now: u64, mut steps: Vec<Step>) {
+    if !a.good {
+        r.fail(i, a.why, mut steps)
+        return
+    }
+    let .Some(d) = berth.podman.details(a.body) else {
+        r.fail(i, "Podman gave an answer berth does not know", mut steps)
+        return
+    }
+    let took = now - r.all[i].begun
+    if !d.running {
+        // It had something to do once, and did it; or it failed.
+        if d.exit != 0 {
+            r.fail(i, "it ended at once with error ${d.exit}", mut steps)
+        } else {
+            r.ready(i, mut steps)
+        }
+    } else if r.all[i].at is .Sure {
+        r.all[i].at = .Ready
+        r.tell(i, .Ready { took: r.all[i].took, at: now }, mut steps)
+    } else if d.health == "unhealthy" {
+        r.fail(i, "it runs, but fails its own check", mut steps)
+    } else if d.health == "starting" {
+        if took > PATIENCE { r.ready(i, mut steps) } else {
+            r.all[i].at = .LookAgain
+            r.all[i].rest = now + 200 * MS
+        }
+    } else {
+        r.all[i].at = .Sure
+        r.all[i].took = took
+        r.all[i].rest = now + 250 * MS
+    }
+}
+
+priv fn Run.stopped(mut r: Run, i: u64, mut steps: Vec<Step>) {
+    if r.what is .Delete {
+        r.all[i].at = .DeleteAgain
+        r.tell(i, .Deleting, mut steps)
+    } else { r.ready(i, mut steps) }
+}
+
+priv fn Run.ready(mut r: Run, i: u64, mut steps: Vec<Step>) {
+    r.all[i].at = .Ready
+    r.tell(i, .Still, mut steps)
+}
+
+/// Something is due before the second is over.
+pub fn Run.rests(r: Run) -> bool {
+    for o in r.all { if !o.asked && o.at is .LookAgain | .Sure | .DeleteAgain { return true } }
+    false
+}
+
+@derive(std.Json)
+priv struct Report {
+    @std.Json(rename: "Err", raw)
+    err: str = "null"
+}
+
+/// Podman may answer that all is well, and say inside that it is not.
+priv fn left_lying(body: [u8]) -> str {
+    let all = try { std.json.decode_bytes<Vec<Report>>(body)? } catch { _ => return "" }
+    for r in all { if r.err != "null" { return r.err.replace("\"", "") } }
+    ""
+}
+
+priv fn digits(w: str) -> bool {
+    for b in std.bytes.of_str(w) { if b < '0' || b > '9' { return false } }
+    !w.is_empty()
+}
+
+/// Podman's words, put shorter: without the long ids, and without what is said twice.
+pub fn plainly(said: str) -> str {
+    let low = berth.words.small(said)
+    if low.contains("address already in use") || low.contains("port is already allocated") {
+        let port = ""
+        for w in said.split(" ") {
+            let parts = w.split(":")
+            for i in 1..parts.len() {
+                if digits(parts[i]) && (std.num.parse_u64(parts[i]) ?? 0) > 0 {
+                    port = parts[i].clone()
+                }
+            }
+        }
+        return if port.is_empty() {
+            "its port is taken by another program"
+        } else {
+            "port $port is taken by another program"
+        }
+    }
+    if low.contains("--follow") && low.contains("journald") {
+        return "Podman follows a log in the journal only when its events go there too"
+    }
+    if low.contains("has dependent containers") { return "other containers need it" }
+    let out = ""
+    for w in said.split(" ") {
+        if w.trim().is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(berth.words.short(w))
+    }
+    if berth.words.letters(out) <= 220 { return out }
+    "${berth.words.first(out, 219)}…"
+}
