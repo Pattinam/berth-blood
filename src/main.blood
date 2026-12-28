@@ -135,7 +135,7 @@ pub fn run(
         if home.turn(mut s) { r.invalidate(.Main) }
         if gone {
             if s.back { s.comes_back() }
-            while s.away && !home.quit {
+            while s.away && !s.quit {
                 let wires = berth.outside.wires(s)
                 home.wires(mut wires)
                 berth.home.wait(wires, if home.waits() { 20 } else { berth.outside.pause(s) })
@@ -149,7 +149,7 @@ pub fn run(
         // The next turn closes the window, and the one after it is without.
         gone = s.away
         if gone { r.wake_now() }
-        if home.quit { r.request_quit() }
+        if s.quit { break }
     }
     r.close()
     home.shut()

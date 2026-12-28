@@ -133,7 +133,15 @@ test "the menu says what each computer does" {
             i.pad(8)
             let name = i.str()
             let kind = i.sign()
-            if kind == "s" { said.push(i.str()) } else {
+            if kind == "aas" {
+                assert name == "shortcut"
+                let all = i.u32().to_u64() + i.at
+                while i.at < all && !i.wrong {
+                    let one = i.u32().to_u64()
+                    let end = i.at + (if i.at % 4 == 0 { 0 } else { 4 - i.at % 4 }) + one
+                    while i.at < end && !i.wrong { said.push(i.str()) }
+                }
+            } else if kind == "s" { said.push(i.str()) } else {
                 assert kind == "b" && name == "enabled"
                 said.push(if i.u32() == 0 { "off" } else { "on" })
             }
@@ -142,7 +150,7 @@ test "the menu says what each computer does" {
     }
     assert !i.wrong && said == [
         "Open berth", "separator", "This laptop: 0/16", "off", "at__tic: 27/30", "off", "separator",
-        "Quit"
+        "Quit", "Control", "q"
     ]
 }
 

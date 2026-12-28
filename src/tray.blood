@@ -275,6 +275,17 @@ priv fn Tray.row(t: Tray, id: i32, mut o: berth.bus.Out) {
         o.str("label")
         // An underline would be a key; no computer's name has one.
         o.any_str(label.replace("_", "__"))
+        if id == QUIT {
+            o.pad(8)
+            o.str("shortcut")
+            o.sign("aas")
+            let all = o.begin(4)
+            let one = o.begin(4)
+            o.str("Control")
+            o.str("q")
+            o.end(one)
+            o.end(all)
+        }
         if id >= SAID {
             o.pad(8)
             o.str("enabled")

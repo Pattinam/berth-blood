@@ -72,3 +72,13 @@ test "the second shows the first and ends" {
         let _ = try std.sys.Fs.remove_tree(folder)
     }
 }
+
+test "whoever quits is not kept in the tray" {
+    let d = berth.app_tests.Desk.new()
+    d.s.panel = true
+    d.press("ctrl-q")
+    assert d.s.quit && !d.s.away
+    // As it ends its window is closed: that is no wish to go on in the tray.
+    d.send(.CloseWindow)
+    assert d.s.quit && !d.s.away
+}

@@ -120,9 +120,7 @@ pub fn segment(
 ) {
     let t = v.spring("on$i", if on { 1.0 } else { 0.0 }, TOGGLE)
     let ink = berth.theme.mix(p.btnt, p.soft, t)
-    let ground = v.style(ui.Style {
-        bg: .Some(p.btn.with_alpha(t)), radius: 7.0, pad: ui.Insets.xy(p.u(11.0), 0.0)
-    })
+    let ground = v.style(ui.Style { radius: 7.0, pad: ui.Insets.xy(p.u(11.0), 0.0) })
     v.row_at("segment", i, ui.Box {
         w: .Hug, h: fixed(p.u(26.0)), align: .Center, gap: p.u(7.0), style: ground
     }) { mut v =>
@@ -144,6 +142,29 @@ pub fn segment(
             })
         }
     }
+}
+
+/// How wide `segment` is.
+pub fn segment_wide(
+    mut v: ui.View<berth.app.Msg>, sign: bool, text: str, lost: bool, p: berth.theme.Palette,
+) -> f32 {
+    v.measure_text(
+        text, font(p, 13.5, berth.theme.MEDIUM),
+    ) + p.u(22.0) + (if sign { p.u(24.0) } else { 0.0 }) + (if lost { p.u(14.0) } else { 0.0 })
+}
+
+/// The ground under the chosen one of several side by side: it glides from one to the next. `wide`
+/// is how wide each of them is, `inset` how far they stand from the row's edge.
+pub fn glider(
+    mut v: ui.View<berth.app.Msg>, wide: Vec<f32>, on: u64, inset: f32, high: f32, radius: f32,
+    colour: ui.Color, p: berth.theme.Palette,
+) {
+    if on >= wide.len() { return }
+    let at = inset
+    for i in 0..on { at += wide[i] + p.u(2.0) }
+    let x = v.spring("glide", at, TOGGLE)
+    let w = v.spring("glide-wide", wide[on], TOGGLE)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, inset, w, high), fill: colour, radius })
 }
 
 /// A button: with a sign, words or both. `main`: the one that is meant most.
@@ -309,6 +330,11 @@ priv fn bar(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
                 bg: .Some(p.line), radius: 9.0, pad: ui.Insets.all(p.u(3.0))
             })
         }) { mut v =>
+            let wide: Vec<f32> = []
+            for x in s.sites {
+                wide.push(segment_wide(mut v, true, x.name(), x.feed.link is .Lost { .. }, p))
+            }
+            glider(mut v, wide, s.at, p.u(3.0), p.u(26.0), 7.0, p.btn, p)
             for i in 0..s.sites.len() {
                 let lost = s.sites[i].feed.link is .Lost { .. }
                 segment(
@@ -328,6 +354,13 @@ priv fn bar(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
                 (.Projects, "Projects"), (.Store { kind: .Images }, "Images"),
                 (.Store { kind: .Volumes }, "Volumes")
             ]
+            let wide: Vec<f32> = []
+            let on: u64 = 0
+            for i in 0..3u64 {
+                wide.push(segment_wide(mut v, false, all[i].1, false, p))
+                if s.page == all[i].0 { on = i }
+            }
+            glider(mut v, wide, on, 0.0, p.u(32.0), 8.0, p.panel, p)
             for i in 0..3u64 {
                 page_tab(mut v, i, all[i].1, s.page == all[i].0, p, .ToPage { page: all[i].0 })
             }
@@ -381,8 +414,7 @@ priv fn page_tab(
         h: fixed(p.u(32.0))
         align: .Center
         style: v.style(ui.Style {
-            bg: .Some(p.panel.scale_alpha(t))
-            hover_bg: .Some(if on { p.panel } else { p.hover() })
+            hover_bg: if on { .None } else { .Some(p.hover()) }
             radius: 8.0
             pad: ui.Insets.xy(p.u(11.0), 0.0)
         })
@@ -854,6 +886,8 @@ pub fn everywhere(mut v: ui.View<berth.app.Msg>) {
     v.key(.Char { ch: 'p' }, ctrl, berth.app.Msg.Find)
     v.key(.Char { ch: ',' }, ctrl, berth.app.Msg.Settings)
     v.key(.Char { ch: 'w' }, ctrl, berth.app.Msg.CloseWindow)
+    // Most desktops see to it themselves; the others leave it to the program.
+    v.key(.F { n: 4u8 }, ui.Mods { opt: true }, berth.app.Msg.CloseWindow)
     v.key(.Char { ch: 'f' }, ctrl, berth.app.Msg.Search)
     v.key(.Char { ch: '0' }, ctrl, berth.app.Msg.TextBy { by: 0 })
     v.key(.Char { ch: '-' }, ctrl, berth.app.Msg.TextBy { by: -1 })

@@ -406,6 +406,8 @@ pub struct App {
     /// front.
     pub away: bool = false
     pub back: bool = false
+    /// berth ends, wherever it is: nothing can make a visit to the tray of it.
+    pub quit: bool = false
     /// Something shows the icon in the tray.
     pub panel: bool = false
     /// Another window has just come to the front; and when that was.
@@ -1052,8 +1054,8 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let last_g = s.g_at
     if !(msg is .Ready | .Demo | .Size { .. }) { s.g_at = 0 }
     match move msg {
-        .Quit => cmds.quit()
-        .CloseWindow => if s.stays() { s.goes_away() } else { cmds.quit() }
+        .Quit => s.quit = true
+        .CloseWindow => if s.stays() { s.goes_away() } else { s.quit = true }
         .Ready => s.ready = true
         .Demo => berth.demo.goes_on(mut s)
         .Size { w, h, focused } => {

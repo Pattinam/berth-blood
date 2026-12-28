@@ -13,7 +13,6 @@ pub struct Home {
     pub tray: berth.tray.Tray = berth.tray.Tray {}
     /// The icon is wanted, and berth has tried.
     up: bool = false
-    pub quit: bool = false
 }
 
 pub fn Home.new(name: str, move door: berth.single.Door) -> Home {
@@ -49,7 +48,7 @@ pub fn Home.turn(
         match a {
             .Show => s.show_window()
             .Turn => s.turn_window()
-            .Quit => h.quit = true
+            .Quit => s.quit = true
         }
     }
     if h.up {
@@ -126,7 +125,9 @@ pub fn berth.app.App.turn_window(mut s: berth.app.App) {
 
 /// Whether berth goes on in the tray when its window is closed. Without anybody to show the icon
 /// there would be no way back.
-pub fn berth.app.App.stays(s: berth.app.App) -> bool { s.panel && !(s.prefs.tray is .Never) }
+pub fn berth.app.App.stays(s: berth.app.App) -> bool {
+    !s.quit && s.panel && !(s.prefs.tray is .Never)
+}
 
 /// How many containers run on each computer, and of how many.
 pub fn berth.app.App.in_short(s: berth.app.App) -> Vec<str> {

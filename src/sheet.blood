@@ -501,6 +501,13 @@ priv fn choice(
         gap: p.u(2.0)
         style: v.style(ui.Style { bg: .Some(p.sel), radius: 9.0, pad: ui.Insets.all(p.u(3.0)) })
     }) { mut v =>
+        let wide: Vec<f32> = []
+        let on = all.len()
+        for i in 0..all.len() {
+            wide.push(berth.view.segment_wide(mut v, false, all[i].0, false, p))
+            if all[i].1 { on = i }
+        }
+        berth.view.glider(mut v, wide, on, p.u(3.0), p.u(26.0), 7.0, p.btn, p)
         for i in 0..all.len() {
             berth.view.segment(mut v, i, "", all[i].0, all[i].1, false, p, .Set { to: all[i].2 })
         }
