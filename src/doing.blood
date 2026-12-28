@@ -191,6 +191,7 @@ fn App.agreed(mut s: App, mut cmds: ui.Cmds<Msg>) {
         match ask.go {
             .Do { site, what, of } => s.begin(site, what, of)
             .DeletePicked => s.delete_picked()
+            .Anew { site, name } => s.make_anew(site, name)
             _ => cmds.send(ask.go.clone())
         }
     }
@@ -352,6 +353,7 @@ pub fn App.answered(mut s: App, call: berth.call.Call, a: berth.call.Answer) {
     match call.to {
         .Drop => s.dropped(a)
         .Copy => s.copied_one(call.file, a)
+        .Names | .Pull | .Look { .. } => s.fetch_heard(call.to, a)
         _ if i == s.sites.len() => {}
         .Details { id } => s.detailed(i, id, a)
         .Images | .Volumes | .Disk => s.stored(i, call.to, a)
@@ -404,11 +406,18 @@ fn App.show_folder(mut s: App, path: str) {
 }
 
 /// Compose makes what the project's folder says, in a terminal, where it can be watched.
-fn App.compose_up(mut s: App, i: u64, project: str) {
+fn App.compose_up(mut s: App, i: u64, project: str) { s.compose(i, project, [], false) }
+
+/// `anew`: these services are made anew though nothing in their file has changed.
+fn App.compose(mut s: App, i: u64, project: str, services: Vec<str>, anew: bool) {
     if i >= s.sites.len() { return }
     let folder = s.folder_of(i, project)
     if folder.is_empty() { return }
-    let command = berth.away.compose_up(s.sites[i].key, folder)
+    let files: Vec<str> = []
+    for p in s.sites[i].projects {
+        if p.name == project && !p.boxes.is_empty() { files = p.boxes[0].files.clone() }
+    }
+    let command = berth.away.compose_up(s.sites[i].key, folder, project, files, services, anew)
     s.run_in_terminal(if s.sites[i].here() { folder } else { "" }, move command)
 }
 

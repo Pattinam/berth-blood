@@ -18,6 +18,12 @@ pub enum For {
     /// A volume into a file.
     Copy
     Ping
+    /// The names of images, before and after some are fetched.
+    Names
+    /// An image is fetched; Podman tells how far it is.
+    Pull
+    /// Whether a registry has a newer one.
+    Look { who: u64 }
     /// Nobody reads it.
     Nothing
 }
@@ -28,6 +34,8 @@ pub struct Call {
     pub how: str = "GET"
     /// After the version, as `/containers/json`.
     pub path: str
+    /// The path has its version already.
+    pub whole: bool = false
     pub to: For
     /// The file that gets the answer, instead of memory.
     pub file: str = ""
@@ -56,7 +64,12 @@ pub struct Asked {
 
 /// So long an answer may take: sizes and copies need their time, a ping does not.
 pub fn For.patience(f: For) -> u64 {
-    let s: u64 = match f { .Ping => 5, .Details { .. } | .Images | .Volumes => 20, _ => 600 }
+    let s: u64 = match f {
+        .Ping => 5
+        .Details { .. } | .Images | .Volumes | .Names | .Look { .. } => 20
+        .Pull => 300
+        _ => 600
+    }
     s * 1_000_000_000
 }
 

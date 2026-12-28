@@ -43,6 +43,10 @@ pub struct Container {
     pub project: str = ""
     pub folder: str = ""
     pub service: str = ""
+    /// The files compose read, where they are not the usual one.
+    pub files: Vec<str> = []
+    /// The systemd unit that makes it anew each time it starts: Quadlet's.
+    pub unit: str = ""
 }
 
 pub fn Container.up(c: Container) -> bool { c.state is .Running | .Paused }
@@ -134,6 +138,24 @@ priv fn ports_of(raw: Option<Vec<RawPort>>) -> Vec<Port> {
     out
 }
 
+/// The files of a project, seen from its folder. None if compose finds them by itself.
+pub fn compose_files(label: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let usual = false
+    for f in label.split(",") {
+        let f = f.trim().clone()
+        if f.is_empty() { continue }
+        let name = f.clone()
+        while (try name.find("/")) is .Ok(i) { name = name[i + 1..].clone() }
+        usual = name == "compose.yaml" || name == "compose.yml" || name == "docker-compose.yml"
+            || name == "docker-compose.yaml"
+        // A path that is not whole was written from wherever compose was called; its folder is the
+        // project's.
+        out.push(if f.starts_with("/") { f } else { name })
+    }
+    if out.len() == 1 && usual { [] } else { out }
+}
+
 priv fn on_its_way(state: str) -> bool {
     state == "initialized" || state == "stopping" || state == "removing" || state == "restarting"
 }
@@ -150,7 +172,14 @@ pub fn containers(json: [u8]) -> Vec<Container> fails { std.json.Bad } {
         } else {
             r.id[..std.num.min(r.id.len(), 12)].clone()
         }
+        // podman-compose writes the name of a unit too, one that mostly does not exist.
+        let own = !label(
+            r.labels, "com.docker.compose.project", "io.podman.compose.project",
+        ).is_empty()
+        let unit = label(r.labels, "PODMAN_SYSTEMD_UNIT", "")
         out.push(Container {
+            unit: if !own && unit.ends_with(".service") { unit } else { "" }
+            files: compose_files(label(r.labels, "com.docker.compose.project.config_files", ""))
             id: r.id.clone()
             name: move name
             image: r.image.clone()

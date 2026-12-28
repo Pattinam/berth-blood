@@ -40,10 +40,30 @@ pub fn shell_in(computer: str, id: str) -> Vec<str> {
     on(computer, "", ["podman", "exec", "-it", id.clone(), "sh", "-c", SHELL])
 }
 
-/// `podman compose up -d` in the project's folder; the window waits to be read.
-pub fn compose_up(computer: str, folder: str) -> Vec<str> {
-    on(computer, folder, [
-        "sh", "-c", "podman compose up -d; echo; echo 'Press Enter to close.'; read _"
+const STAY: str = "; echo; echo 'Press Enter to close.'; read _"
+
+/// `podman compose up -d` in the project's folder; the window waits to be read. `files`: those that
+/// compose does not find by itself. `anew`: these services are made anew though their file is the
+/// same, for not every compose sees by itself that an image is newer.
+pub fn compose_up(
+    computer: str, folder: str, project: str, files: Vec<str>, services: Vec<str>, anew: bool,
+) -> Vec<str> {
+    let line = "podman compose -p ${quote(project)}"
+    for f in files { line.push(" -f ${quote(f)}") }
+    line.push(" up -d")
+    if anew { line.push(" --force-recreate") }
+    for x in services { line.push(" ${quote(x)}") }
+    on(computer, folder, ["sh", "-c", "$line$STAY"])
+}
+
+/// Has systemd start these again: Quadlet's units make their containers anew each time.
+pub fn restart_units(computer: str, units: Vec<str>) -> Vec<str> {
+    let line = "systemctl --user restart --"
+    for x in units { line.push(" ${quote(x)}") }
+    on(computer, "", [
+        "sh",
+        "-c",
+        "$line && systemctl --user --no-pager status --${line["systemctl --user restart --".len()..]}$STAY",
     ])
 }
 

@@ -141,6 +141,13 @@ fn App.stored(mut s: App, i: u64, what: berth.call.For, a: berth.call.Answer) {
     match what {
         .Images => if a.good && berth.podman.images(a.body) is .Some(all) {
             s.sites[i].stores.images = all.clone()
+            s.sites[i].know(all)
+            // Someone may be writing an image's name already: these are offered too.
+            if i == s.at && s.finder && s.getting {
+                let on = s.item
+                s.found()
+                s.item = if on < s.items.len() { on } else { 0 }
+            }
             s.sites[i].stores.got_images = true
         } else { bad = true }
         .Volumes => if a.good && berth.podman.volumes(a.body) is .Some(all) {
@@ -187,7 +194,7 @@ fn App.all_read(mut s: App, i: u64) {
 // ---- the rows -----------------------------------------------------------------------------------
 
 /// `mongo:9` of `docker.io/library/mongo:9`; other places keep their name.
-priv fn tidy(name: str) -> str {
+pub fn tidy(name: str) -> str {
     for lead in ["docker.io/library/", "docker.io/", "localhost/"] {
         if name.starts_with(lead) { return name[lead.len()..].clone() }
     }

@@ -917,9 +917,10 @@ pub fn draw(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
             (115u32, berth.app.Msg.StartStop), (114u32, berth.app.Msg.Chosen { what: .Restart }), (
                 112u32, berth.app.Msg.PauseKey,
             ), (100u32, berth.app.Msg.Delete), (46u32, berth.app.Msg.Menu { project: false }),
-            (117u32, berth.app.Msg.TakeOffer), (116u32, berth.app.Msg.Shell), (
-                102u32, berth.app.Msg.Folder,
-            ), (99u32, berth.app.Msg.CopyPicked), (118u32, berth.app.Msg.RevealAll),
+            (117u32, berth.app.Msg.TakeOffer), (116u32, berth.app.Msg.Shell),
+            (102u32, berth.app.Msg.Folder), (99u32, berth.app.Msg.CopyPicked),
+            (118u32, berth.app.Msg.RevealAll), (110u32, berth.app.Msg.Newer),
+            (97u32, berth.app.Msg.Get),
             (91u32, berth.app.Msg.Span { by: -1 }), (93u32, berth.app.Msg.Span { by: 1 }),
             (49u32, berth.app.Msg.ToPage { page: .Projects }), (50u32, berth.app.Msg.ToPage {
                 page: .Store { kind: .Images }
@@ -956,6 +957,7 @@ pub fn draw(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
                 if open > 0.0 { berth.opened.panel(s, mut v, open) }
             }
         }
+        if s.fetching is .Some(_) { berth.sheet.fetching(s, mut v) }
         if s.notice is .Some(_) { berth.sheet.notice(s, mut v) }
         let set = v.spring("settings", if s.settings { 1.0 } else { 0.0 }, DIALOG)
         if s.settings || set > 0.004 { berth.sheet.settings(s, mut v, set) }

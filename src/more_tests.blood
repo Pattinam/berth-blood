@@ -39,7 +39,7 @@ test "a shell opens here or through ssh" {
 }
 
 test "a folder with any name stays one word" {
-    let far = berth.away.compose_up("attic", "/home/you/it's; rm -rf x")
+    let far = berth.away.compose_up("attic", "/home/you/it's; rm -rf x", "toy", [], [], false)
     assert far[4].starts_with("cd '/home/you/it'\\''s; rm -rf x' && 'sh' '-c' ")
 }
 

@@ -1,0 +1,165 @@
+/// Images from registries: their names, what Podman says while it fetches one, and whether a
+/// registry has a newer one.
+namespace berth.pull
+
+priv fn alnum(b: u8) -> bool {
+    b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+}
+
+/// Begins with a letter or a digit, and has only those and `more` in it.
+priv fn good(t: str, more: str) -> bool {
+    if t.is_empty() || !alnum(t.byte(0)) { return false }
+    for b in std.bytes.of_str(t) {
+        if alnum(b) { continue }
+        let known = false
+        for m in std.bytes.of_str(more) { if m == b { known = true } }
+        if !known { return false }
+    }
+    true
+}
+
+/// The place of the last such letter in it, or -1.
+priv fn last(t: str, b: u8) -> i64 {
+    let at: i64 = -1
+    for i in 0..t.len() { if t.byte(i) == b { at = i.to_i64() } }
+    at
+}
+
+/// The whole name of an image, as a person writes it: `nginx` is `docker.io/library/nginx:latest`,
+/// as it is for Docker. A command to fetch it may be pasted. Empty: it is no such name.
+pub fn full(typed: str) -> str {
+    let name = typed.trim().clone()
+    for start in ["podman pull ", "docker pull ", "https://", "docker://"] {
+        if name.starts_with(start) { name = name[start.len()..].trim().clone() }
+    }
+    let digest = ""
+    if (try name.find("@")) is .Ok(i) {
+        digest = name[i + 1..].clone()
+        name = name[..i].clone()
+        if !digest.starts_with("sha256:") || !berth.words.number(digest[7..]) { return "" }
+    }
+    // The colon of a port stands before a slash.
+    let (slash, colon) = (last(name, '/'), last(name, ':'))
+    let tag = ""
+    if colon > slash {
+        tag = name[colon.to_u64() + 1..].clone()
+        name = name[..colon.to_u64()].clone()
+        let rest = if tag.starts_with("_") { tag[1..].clone() } else { tag.clone() }
+        if tag.len() > 128 || !good(rest, "._-") { return "" }
+    }
+    let (host, path) = ("docker.io", "library/$name")
+    if (try name.find("/")) is .Ok(i) {
+        let first = name[..i].clone()
+        if first == "localhost" || first.contains(".") || first.contains(":") {
+            host = move first
+            path = name[i + 1..].clone()
+        } else { path = name.clone() }
+    }
+    if !good(host, ".:-") || path != path.lower() { return "" }
+    for part in path.split("/") { if !good(part, "._-") { return "" } }
+    if !digest.is_empty() { return "$host/$path@$digest" }
+    "$host/$path:${if tag.is_empty() { "latest" } else { tag }}"
+}
+
+/// Whether a registry can be asked for it: not what was built here, nor what is named by its own
+/// contents and never changes.
+pub fn fetchable(name: str) -> bool {
+    let .Ok(i) = try name.find("/") else { return false }
+    !name.starts_with("localhost/") && !name.contains("@") && name[..i].contains(".")
+}
+
+/// How far one image is. Bytes as soon as Podman tells them, layers until then.
+@derive(Copy, Eq)
+pub struct Far { pub done: u64 = 0, pub of: u64 = 0, pub bytes: bool = false }
+
+priv struct Layer { id: str, done: u64 = 0, of: u64 = 0, over: bool = false }
+
+/// What Podman has said of one image so far.
+pub struct Layers { priv all: Vec<Layer> = [], pub trouble: str = "" }
+
+pub fn Layers.new() -> Layers { Layers {} }
+
+@derive(std.Json)
+priv struct Line {
+    id: str = ""
+    status: str = ""
+    error: str = ""
+    @std.Json(rename: "progressDetail")
+    detail: Option<Detail> = .None
+}
+
+@derive(std.Json)
+priv struct Detail { current: u64 = 0, total: u64 = 0 }
+
+/// Takes one line of its answer.
+pub fn Layers.take(mut l: Layers, line: [u8]) {
+    let x = try { std.json.decode_bytes<Line>(line)? } catch { _ => return }
+    if !x.error.is_empty() { l.trouble = x.error.clone() }
+    if x.id.is_empty() { return }
+    let at: u64 = 0
+    while at < l.all.len() && l.all[at].id != x.id { at += 1 }
+    if at == l.all.len() { l.all.push(Layer { id: x.id.clone() }) }
+    if x.detail is .Some(d) && d.total > 0 {
+        l.all[at].done = std.num.min(d.current, d.total)
+        l.all[at].of = d.total
+    }
+    if x.status == "Download complete" || x.status == "Already exists"
+        || x.status == "Pull complete" {
+        l.all[at].done = l.all[at].of
+        l.all[at].over = true
+    }
+}
+
+pub fn Layers.far(l: Layers) -> Far {
+    let (done, of, over) = (0u64, 0u64, 0u64)
+    for x in l.all {
+        done += x.done
+        of += x.of
+        if x.over { over += 1 }
+    }
+    if of == 0 { Far { done: over, of: l.all.len() } } else { Far { done, of, bytes: true } }
+}
+
+@derive(std.Json)
+priv struct Index { manifests: Option<Vec<One>> = .None }
+
+@derive(std.Json)
+priv struct One { digest: str = "" }
+
+@derive(Copy, Eq, Show)
+pub enum Is { Newer, Same, Unknown }
+
+/// Whether the registry has another image under this name, by the numbers of ours.
+pub fn compare(said: [u8], digests: Vec<str>) -> Is {
+    let x = try { std.json.decode_bytes<Index>(said)? } catch { _ => return .Unknown }
+    // One made for a single kind of processor has no list, and Podman does not give its own number.
+    let .Some(all) = x.manifests else { return .Unknown }
+    if all.is_empty() || digests.is_empty() { return .Unknown }
+    for m in all { if digests.contains(m.digest) { return .Same } }
+    .Newer
+}
+
+/// A registry's words, put plainly.
+pub fn plainly(why: str) -> str {
+    let low = why.lower()
+    for (word, plain) in [
+        ("toomanyrequests", "the registry wants a pause: too much was fetched from it lately"),
+        ("too many requests", "the registry wants a pause: too much was fetched from it lately"),
+        ("rate limit", "the registry wants a pause: too much was fetched from it lately"),
+        ("manifest unknown", "the registry has no image of that name"), (
+            "not found", "the registry has no image of that name",
+        ), ("name unknown", "the registry has no image of that name"),
+        ("denied", "there is no such image, or it wants you to sign in with: podman login"),
+        ("unauthorized", "there is no such image, or it wants you to sign in with: podman login"),
+        (
+            "authentication required",
+            "there is no such image, or it wants you to sign in with: podman login",
+        ),
+        ("no such host", "its registry cannot be reached"),
+        ("dial tcp", "its registry cannot be reached"),
+        ("network is unreachable", "its registry cannot be reached"),
+        ("i/o timeout", "its registry cannot be reached"),
+        ("no space left", "the disk is full"),
+    ] { if low.contains(word) { return plain.clone() } }
+    berth.act.plainly(why)
+}

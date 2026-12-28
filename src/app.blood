@@ -131,6 +131,16 @@ pub enum Msg {
     Pick
     PickAt { i: u64 }
     PickNameless
+    /// The next step to newer images: for the project, or on the page of images for all.
+    Newer
+    Update { site: u64, name: str }
+    /// Makes a project anew from newer images, after a question.
+    Anew { site: u64, name: str }
+    /// Opens the box to write an image's name in.
+    Get
+    Fetch { name: str }
+    FetchNewer { site: u64 }
+    StopFetching
     CopyPicked
     /// Only the answer to a question leads there.
     DeletePicked
@@ -206,6 +216,10 @@ pub struct Site {
     /// Which containers were asked for, and when each was started then.
     looked: Map<str, i64>
     pub stores: Stores = Stores {}
+    /// The names of images, and the ids they lead to.
+    pub newest: Map<str, str>
+    /// The names under which a registry has another image.
+    pub newer: Vec<str> = []
     /// How long its Podman took to answer, in nanoseconds; 0: not known.
     pub ping: u64 = 0
 }
@@ -219,6 +233,8 @@ fn Site.new(key: str, seen: berth.prefs.Seen) -> Site {
         berth.podman.Details>()
         looked: Map.new<str
         i64>()
+        newest: Map.new<str
+        str>()
     }
 }
 
@@ -329,12 +345,15 @@ pub struct App {
     pub busy: str = ""
     dropping: Option<Dropping> = .None
     copying: Option<Copying> = .None
+    pub fetching: Option<Fetching> = .None
 
     /// The deck begins with this stack.
     pub slide: u64 = 0
     /// Only these are offered: what can be done with one thing.
     pub only_items: Vec<Item> = []
     pub find_hint: str = ""
+    /// An image's name is written in the finder.
+    pub getting: bool = false
     pub settings_query: ui.TextField = ui.TextField {}
     /// The terminals on this computer, by their places among `berth.away.TERMINALS`.
     pub terminals: Vec<u64> = []
@@ -1199,6 +1218,33 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.pick(i)
         }
         .PickNameless => s.pick_nameless()
+        .Newer => s.next_newer()
+        .Update { site, name } => {
+            s.leave_all(mut cmds)
+            s.go_to(site)
+            s.turn_to(.Projects)
+            s.choose_project(name)
+            s.update(site, name)
+        }
+        // Only the answer to its question does it.
+        .Anew { site, name } => {
+            s.leave_all(mut cmds)
+            s.ask_anew(site, name)
+        }
+        .Get => {
+            // What is here already is offered too.
+            s.leave_all(mut cmds)
+            s.turn_to(.Store { kind: .Images })
+            s.only_items = []
+            s.getting = true
+            s.open_finder("Name of an image, such as nginx:1.29", mut cmds)
+        }
+        .Fetch { name } => {
+            let at = s.at
+            s.fetch(at, [move name], "")
+        }
+        .FetchNewer { site } => s.fetch_newer(site)
+        .StopFetching => s.stop_fetching()
         .CopyPicked => s.copy_picked()
         .DeletePicked => s.ask_picked()
         .PageBy { by } => if s.finder { } else if s.page is .Store { .. } {
@@ -1263,6 +1309,7 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Find => if s.finder { s.close_finder(mut cmds) } else {
             s.only_items = []
+            s.getting = false
             s.open_finder("A project, a container or a command", mut cmds)
         }
         .Finding { change } => {

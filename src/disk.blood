@@ -154,6 +154,30 @@ priv fn head(
                 mut v, "nameless", "", "Choose all without a name", false, "", p, .PickNameless,
             )
         }
+        if images {
+            let wide = s.w / p.k - 40.0 > 1060.0
+            let newer = s.sites[s.at].newer.len()
+            berth.view.button(
+                mut v, "get", "arrow-down", if wide { "Get an image" } else { "" }, false,
+                if wide { "A" } else { "" }, p, .Get,
+            )
+            berth.view.button(
+                mut v,
+                "newer",
+                "refresh-cw",
+                if !wide {
+                    ""
+                } else if newer > 0 {
+                    "Fetch $newer newer"
+                } else {
+                    "Look for newer ones"
+                },
+                newer > 0,
+                if wide { "N" } else { "" },
+                p,
+                .Newer,
+            )
+        }
         berth.view.search(mut v, 210.0, 34.0, p) { mut v =>
             berth.view.field(
                 mut v, "shelf-box", if images { "Search images" } else { "Search volumes" },

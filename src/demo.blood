@@ -128,6 +128,9 @@ pub struct World {
     priv states: Vec<(str, berth.podman.State, i64)> = []
     /// Containers, images and volumes that were deleted.
     priv gone: Vec<str> = []
+    /// Images that were fetched, and containers made anew from them.
+    priv got: Vec<str> = []
+    priv anew: Vec<str> = []
     /// Questions, and when they get their answers.
     priv due: Vec<(u64, berth.call.Call)> = []
     /// Milliseconds that starting something takes; none in tests.
@@ -168,7 +171,9 @@ pub fn listing(key: str, world: World, now: i64) -> berth.feed.News {
                 id
                 name: if own { "${g.project}-${b.name}-1" } else { b.name.clone() }
                 image: b.image.clone()
-                image_id: image_id(b.image)
+                image_id: image_id(
+                    if world.anew.contains(id) { "${b.image}, newer" } else { b.image.clone() }
+                )
                 state
                 health: if up && b.name == "postgres" { .Good } else { .Unknown }
                 started: if up { since } else { now - 9 * 86400 }
@@ -294,6 +299,8 @@ pub fn serve(mut s: berth.app.App) -> bool {
             250
         } else if c.to is .Copy {
             900
+        } else if c.to is .Pull {
+            1800
         } else {
             60
         }
@@ -303,6 +310,17 @@ pub fn serve(mut s: berth.app.App) -> bool {
     let k: u64 = 0
     while k < s.world.due.len() {
         if s.world.due[k].0 > now {
+            if s.world.due[k].1.to is .Pull {
+                // It says how far it is, as Podman does.
+                let whole = 1800 * s.world.pace * 10_000
+                let mb = (
+                    whole - std.num.min(s.world.due[k].0 - now, whole)
+                ) * 254 / std.num.max(whole, 1)
+                s.pulled(std.bytes.of_str(
+                    "{\"id\":\"a\",\"status\":\"Downloading\",\"progressDetail\":{\"current\":${mb * 1048576},\"total\":${254u64 * 1048576}}}"
+                ))
+                new = true
+            }
             k += 1
             continue
         }
@@ -338,6 +356,22 @@ priv fn answer(mut s: berth.app.App, c: berth.call.Call) -> berth.call.Answer {
         }
     }
     if c.path == "/images/json" { return good(images_json(c.key, s.world, s.now)) }
+    if c.to is .Look { .. } {
+        for x in stored(c.key) { if x.4 && c.path == "/manifests/${berth.http.part(x.0)}/json" {
+            let id = image_id(if has_newer(x.0) { "${x.0}, newer" } else { x.0.clone() })
+            return good("{\"manifests\":[{\"digest\":\"sha256:$id\"}]}")
+        } }
+        return berth.call.refused("manifest unknown")
+    }
+    if c.to is .Pull {
+        if s.fetching is .Some(f) && f.at < f.names.len() {
+            let name = f.names[f.at].clone()
+            let here = false
+            for x in stored(c.key) { if x.0 == name && !has_newer(name) { here = true } }
+            if !here && !s.world.got.contains(name) { s.world.got.push(move name) }
+        }
+        return good("")
+    }
     if c.path == "/volumes/json" { return good(volumes_json(c.key, s.world, s.now)) }
     if c.path == "/system/df" { return good(disk_json(c.key, s.world, s.now)) }
     if c.to is .Drop {
@@ -463,15 +497,38 @@ priv fn there(w: World, x: (str, str, u64, i64, bool)) -> bool {
     !w.gone.contains(if x.0.is_empty() { image_id("${x.2}") } else { x.0.clone() })
 }
 
+/// Of these the demo's registry has a newer one.
+priv fn has_newer(name: str) -> bool {
+    name.contains("mongo") || name.contains("postgres:18-alpine") || name.contains("nginx:1.29")
+}
+
+/// The containers that run an older image have the newest, and run.
+pub fn anew(mut s: berth.app.App, i: u64, ids: Vec<str>) {
+    for id in ids {
+        s.world.anew.push(id.clone())
+        s.world.states.retain { x => x.0 != id }
+        s.world.states.push((id.clone(), .Running, s.now))
+    }
+    let news = listing(s.sites[i].key, s.world, s.now)
+    let _ = s.hear(i, news)
+}
+
 priv fn images_json(key: str, w: World, now: i64) -> str {
     let out = ""
     for x in stored(key) {
         if !x.4 || !there(w, x) { continue }
         if !out.is_empty() { out.push(",") }
         let id = image_id(if x.0.is_empty() { "${x.2}" } else { x.0.clone() })
-        let tags = if x.0.is_empty() { "null" } else { "[${quoted(x.0)}]" }
+        let tags = if x.0.is_empty() || w.got.contains(x.0) { "null" } else { "[${quoted(x.0)}]" }
         out.push(
-            "{\"Id\":\"$id\",\"RepoTags\":$tags,\"Size\":${x.2 * 1048576},\"Created\":${now - x.3 * 86400}}"
+            "{\"Id\":\"$id\",\"RepoTags\":$tags,\"RepoDigests\":[\"x@sha256:$id\"],\"Size\":${x.2 * 1048576},\"Created\":${now - x.3 * 86400}}"
+        )
+    }
+    for name in w.got {
+        let id = image_id("$name, newer")
+        if !out.is_empty() { out.push(",") }
+        out.push(
+            "{\"Id\":\"$id\",\"RepoTags\":[${quoted(name)}],\"RepoDigests\":[\"x@sha256:$id\"],\"Size\":${254u64 * 1048576},\"Created\":${now - 2 * 86400}}"
         )
     }
     "[$out]"
@@ -510,6 +567,13 @@ priv fn disk_json(key: str, w: World, _now: i64) -> str {
             if !volumes.is_empty() { volumes.push(",") }
             volumes.push("{\"VolumeName\":\"${x.0}\",\"Size\":${x.2 * 1048576}}")
         }
+    }
+    for name in w.got {
+        if !images.is_empty() { images.push(",") }
+        images.push(
+            "{\"ImageID\":\"${image_id("$name, newer")}\",\"UniqueSize\":${152u64 * 1048576}}"
+        )
+        sum += 190 * 1048576
     }
     "{\"ImagesSize\":$sum,\"Images\":[$images],\"Volumes\":[$volumes]}"
 }

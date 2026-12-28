@@ -152,6 +152,8 @@ pub struct Image {
     pub made: i64 = 0
     /// So many containers are made from it.
     pub used: i64 = 0
+    /// The numbers by which registries know it.
+    pub digests: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -159,6 +161,7 @@ pub struct Image {
 priv struct RawImage {
     id: str
     repo_tags: Option<Vec<str>> = .None
+    repo_digests: Option<Vec<str>> = .None
     size: i64 = 0
     created: i64 = 0
     containers: i64 = 0
@@ -177,7 +180,14 @@ pub fn images(json: [u8]) -> Option<Vec<Image>> {
             if r.repo_tags is .Some(tags) {
                 for t in tags { if !t.contains("<none>") { names.push(t.clone()) } }
             }
+            let digests: Vec<str> = []
+            if r.repo_digests is .Some(all) {
+                for d in all {
+                    if (try d.find("@")) is .Ok(at) { digests.push(d[at + 1..].clone()) }
+                }
+            }
             out.push(Image {
+                digests: move digests
                 id: r.id.clone()
                 names: move names
                 size: std.num.max(r.size, 0).to_u64()

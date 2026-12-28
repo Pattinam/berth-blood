@@ -92,7 +92,16 @@ pub fn finder(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
                         pad: ui.Insets.xy(p.u(12.0), 0.0)
                     }) { mut v =>
                         berth.view.say(
-                            mut v, "text", "Nothing has that name", p, 13.5, berth.theme.REGULAR,
+                            mut v,
+                            "text",
+                            if s.getting {
+                                "This is not the name of an image"
+                            } else {
+                                "Nothing has that name"
+                            },
+                            p,
+                            13.5,
+                            berth.theme.REGULAR,
                             p.soft,
                         )
                     }
@@ -190,18 +199,13 @@ pub fn question(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
 pub fn notice(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
     let p = s.pal
     let .Some(n) = s.notice else { return }
-    // The page of the disk has its own buttons at the lower edge while something is chosen.
-    let above = !(s.page is .Projects) && (!s.picked.is_empty() || !s.busy.is_empty())
+    // Over the card that tells of images, if it is there.
+    let above = s.over_foot() + (if s.fetching is .Some(_) { 66.0 } else { 0.0 })
     v.col("notice", ui.Box {
         h: .Fill
         align: .Center
         justify: .End
-        pad: ui.Insets {
-            left: p.u(20.0)
-            right: p.u(20.0)
-            top: 0.0
-            bottom: p.u(if above { 100.0 } else { 32.0 })
-        }
+        pad: ui.Insets { left: p.u(20.0), right: p.u(20.0), top: 0.0, bottom: p.u(above) }
         style: v.style(ui.Style { overlay: true, blocks_input: false })
     }) { mut v =>
         let look = ui.Style {
@@ -246,6 +250,79 @@ pub fn notice(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
                 }
             }
             berth.view.tap(mut v, "close", "x", 28.0, "Close", p.sel, p, .CloseNotice)
+        }
+    }
+}
+
+/// How far the fetching of images is.
+pub fn fetching(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    let .Some(f) = s.fetching else { return }
+    let n = f.names.len()
+    let far = f.layers.far()
+    let place = if s.sites[s.at].key == f.key {
+        ""
+    } else if f.key.is_empty() {
+        " on This laptop"
+    } else {
+        " on ${f.key}"
+    }
+    let (text, more) = ("Asking for newer images", "${f.at} of $n$place")
+    let part = f.at.to_f32() / std.num.max(n, 1).to_f32()
+    if !f.looking {
+        text = "Fetching ${if f.at < n { berth.app.tidy(f.names[f.at]) } else { "" }}"
+        more = if far.bytes {
+            "${berth.words.memory(far.done)} of ${berth.words.memory(far.of)}"
+        } else {
+            ""
+        }
+        if n > 1 {
+            more = "$more${if more.is_empty() { "" } else { ", " }}image ${std.num.min(f.at + 1, n)} of $n"
+        }
+        more = "$more$place"
+        part = if far.of == 0 { 0.0 } else { far.done.to_f32() / far.of.to_f32() }
+    }
+    v.col("fetching", ui.Box {
+        h: .Fill
+        align: .Center
+        justify: .End
+        pad: ui.Insets { left: p.u(20.0), right: p.u(20.0), top: 0.0, bottom: p.u(s.over_foot()) }
+        style: v.style(ui.Style { overlay: true, blocks_input: false })
+    }) { mut v =>
+        let look = ui.Style {
+            overlay: true
+            bg: .Some(p.raise)
+            border_w: 1.0
+            border: .Some(p.line)
+            radius: 11.0
+            shadow_blur: 36.0
+            shadow_dy: 14.0
+            shadow_alpha: if p.dark { 0.5 } else { 0.22 }
+            pad: ui.Insets { left: p.u(16.0), right: p.u(8.0), top: p.u(10.0), bottom: p.u(10.0) }
+        }
+        let wide = p.u(400.0)
+        v.row("card", ui.Box {
+            w: berth.view.fixed(wide), align: .Center, gap: p.u(12.0), style: v.style(look)
+        }) { mut v =>
+            berth.view.icon(mut v, "sign", "arrow-down", 18.0, p.soft, p)
+            v.col("words", ui.Box { w: .Fill, gap: p.u(6.0) }) { mut v =>
+                v.row("line", ui.Box { align: .Center, gap: p.u(10.0) }) { mut v =>
+                    berth.view.cut(mut v, "text", text, .Fill, p, 13.5, berth.theme.SEMIBOLD, p.ink)
+                    berth.view.say(mut v, "more", more, p, 12.5, berth.theme.REGULAR, p.soft)
+                }
+                let room = wide - p.u(16.0 + 18.0 + 12.0 + 12.0 + 28.0 + 8.0) - 2.0
+                v.row("track", ui.Box {
+                    h: berth.view.fixed(3.0)
+                    style: v.style(ui.Style { bg: .Some(p.line), radius: 1.5 })
+                }) { mut v =>
+                    v.rect("part", ui.Box {
+                        w: berth.view.fixed(room * std.num.clamp(part, 0.0, 1.0))
+                        h: berth.view.fixed(3.0)
+                        style: v.style(ui.Style { bg: .Some(p.ink), radius: 1.5 })
+                    })
+                }
+            }
+            berth.view.tap(mut v, "stop", "x", 28.0, "Stop", p.sel, p, .StopFetching)
         }
     }
 }
@@ -323,7 +400,7 @@ priv const HANDLES: (str, str, str) = ("Threads and open files", "", "handles de
 priv const ADD: (str, str, str) = ("", "", "computers add a computer ssh host machine")
 
 /// The keys as the settings list them.
-priv const KEYS: [(str, str, str); 28] = [
+priv const KEYS: [(str, str, str); 30] = [
     ("Move up and down", "J", "K"), ("Projects, containers", "H", "L"),
     ("First, last", "G G", "Shift G"),
     ("Start or stop what is chosen", "S", ""), ("Restart it", "R", ""),
@@ -336,8 +413,9 @@ priv const KEYS: [(str, str, str); 28] = [
     ("Folder of the project", "F", ""),
     ("Open the address", "O", ""), ("Search what is on screen", "/", "Ctrl F"),
     ("Projects, images, volumes", "1 2", "3"),
-    ("Choose an image or a volume", "Space", ""), ("Save copies of the chosen volumes", "C", ""),
-    ("Next computer", "M", ""),
+    ("Choose an image or a volume", "Space", ""), ("Save copies of the chosen volumes", "C", ""), (
+        "Newer images, for the project or for all", "N", "",
+    ), ("Get an image", "A", ""), ("Next computer", "M", ""),
     ("Find anything, or run a command", "Ctrl P", ""),
     ("Larger or smaller text", "Ctrl +", "Ctrl -"), ("Text of the usual size", "Ctrl 0", ""),
     ("Settings", "Ctrl ,", ""), ("Close what is open", "Esc", ""),

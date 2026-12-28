@@ -109,3 +109,46 @@ test "a real project starts in order and stops in reverse" {
         assert there
     }
 }
+
+/// It fetches two small images from docker.io.
+@timeout(secs: 120)
+test "a real image is compared and fetched" {
+    provide { std.sys.Host } {
+        let .Some(socket) = std.sys.Env.var("BERTH_TEST_SOCKET") else { return }
+        let name = "docker.io/library/busybox:1.35"
+        let w = berth.http.send(
+            socket, "POST", "/v1.41/images/create?fromImage=${berth.http.part(name)}",
+        )
+        let l = berth.pull.Layers.new()
+        let until = std.sys.Clock.now() + 60_000_000_000
+        while !w.over && std.sys.Clock.now() < until {
+            w.pump()
+            while w.status == 200 {
+                let .Some(line) = w.line() else { break }
+                l.take(line)
+            }
+            if !w.over { std.sys.Clock.sleep(std.time.millis(5)) }
+        }
+        berth.http.close(w.raw)
+        assert w.over && !w.broken && w.status == 200 && l.trouble == ""
+        assert l.far().of > 0 && l.far().done == l.far().of
+        let digests: Vec<str> = []
+        for i in berth.podman.images(ask(socket, "GET", "/images/json").body) ?? Vec.new() {
+            if i.names.contains(name) { digests = i.digests.clone() }
+        }
+        assert !digests.is_empty()
+        let there = ask(socket, "GET", "/manifests/${berth.http.part(name)}/json")
+        assert there.good && berth.pull.compare(there.body, digests) is .Same
+        // What a tag looks like that has moved on.
+        let other = ask(
+            socket, "GET", "/manifests/${berth.http.part("docker.io/library/busybox:1.36")}/json",
+        )
+        assert other.good && berth.pull.compare(other.body, digests) is .Newer
+        let none = ask(
+            socket,
+            "GET",
+            "/manifests/${berth.http.part("docker.io/library/busybox:no-such-tag")}/json",
+        )
+        assert !none.good
+    }
+}

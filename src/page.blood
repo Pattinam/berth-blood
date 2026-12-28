@@ -84,6 +84,13 @@ pub fn project(s: berth.app.App, mut v: ui.View<berth.app.Msg>, wide: f32) {
                     address: address.clone()
                 })
             }
+            // Newer images were fetched, and wait for it to be made anew.
+            if going == 0 && !s.sites[site].behind(q).is_empty() {
+                berth.view.button(
+                    mut v, "anew", "arrow-down", if words { "Newer image" } else { "" }, false,
+                    if words { "N" } else { "" }, p, .Newer,
+                )
+            }
             if going > 0 {
                 let ready = n - going
                 let text = if !words {

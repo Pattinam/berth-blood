@@ -88,6 +88,20 @@ fn App.of_project(s: App, i: u64, name: str, keys: bool) -> Vec<Item> {
                 keys,
             ))
         }
+        let behind = s.sites[i].behind(q).len()
+        out.push(Item {
+            name: if behind > 0 { "Make $name anew" } else { "Update $name" }
+            more: if behind > 0 {
+                "$behind of $n run an older image"
+            } else {
+                "fetches newer images"
+            }
+            icon: "arrow-down", key: if keys {
+                "N"
+            } else {
+                ""
+            }, go: .Update { site: i, name: name.clone() }
+        })
         let folder = s.folder_of(i, name)
         if !folder.is_empty() {
             if s.sites[i].here() {
@@ -160,6 +174,7 @@ fn App.open_menu(mut s: App, project: bool, mut cmds: ui.Cmds<Msg>) {
         items = s.of_box(i, s.sites[i].projects[p].boxes[r], words, name, true)
     } else { items = s.of_project(i, name, true) }
     s.only_items = move items
+    s.getting = false
     s.open_finder("What to do with $words", mut cmds)
 }
 
@@ -173,7 +188,11 @@ fn App.open_finder(mut s: App, hint: str, mut cmds: ui.Cmds<Msg>) {
 
 /// What is answered to what was typed.
 fn App.found(mut s: App) {
-    s.items = if s.only_items.is_empty() { s.answers(s.find.value) } else {
+    s.items = if s.getting {
+        s.gettable(s.find.value)
+    } else if s.only_items.is_empty() {
+        s.answers(s.find.value)
+    } else {
         let typed = s.find.value.trim().clone()
         [x.clone() for x in s.only_items if rank(x.name, x.more, typed) is .Some(_)]
     }
@@ -214,6 +233,10 @@ fn App.commands(s: App, typed: str) -> Vec<Item> {
                 name: name.clone(), icon: icon.clone(), key: key.clone(), go: .ToPage { page }
             })
         }
+    }
+    out.push(Item { name: "Get an image", icon: "arrow-down", key: "A", go: .Get })
+    if s.fetching is .Some(_) {
+        out.push(Item { name: "Stop fetching images", icon: "x", go: .StopFetching })
     }
     out.push(Item { name: "Search the logs", icon: "search", key: "/", go: .SearchLogs })
     if !(s.prefs.mode is .Dark) {
@@ -318,9 +341,9 @@ pub fn App.answers(s: App, typed: str) -> Vec<Item> {
             .Do { site, what, .. } => (
                 if what is .Delete { 8 } else { 0 }
             ) + (if site == s.at { 0 } else { 1 })
-            .ShellIn {
+            .ShellIn { site, .. } | .Details {
                 site, ..
-            } | .Details { site, .. } | .Compose { site, .. } => if site == s.at {
+            } | .Compose { site, .. } | .Update { site, .. } => if site == s.at {
                 0
             } else {
                 1

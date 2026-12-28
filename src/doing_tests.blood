@@ -16,6 +16,13 @@ priv fn mind(d: berth.app_tests.Desk) -> str {
 priv fn said(d: berth.app_tests.Desk) -> str {
     if d.s.notice is .Some(n) { n.text.clone() } else { "" }
 }
+priv fn behind(d: berth.app_tests.Desk) -> u64 {
+    if d.s.sites[0].at() is .Some(i) {
+        d.s.sites[0].behind(d.s.sites[0].projects[i]).len()
+    } else {
+        99
+    }
+}
 priv fn state(d: berth.app_tests.Desk) -> berth.podman.State {
     if d.s.chosen() is .Some(c) { c.state } else { .Moving }
 }
@@ -297,4 +304,68 @@ test "every page and question can be drawn at every size" {
             d.press(keys)
         }
     }
+}
+
+test "a project is made anew only after its images came and a question" {
+    let d = berth.app_tests.Desk.new()
+    d.press("n")
+    assert said(d) == "Fetched 2 images"
+    // Fetching changes no container, and asks nothing by itself: a key pressed then would answer
+    // it.
+    assert behind(d) == 2 && asked(d) == ""
+    d.press("u")
+    assert asked(d) == "Make bakery anew?"
+        && mind(d).starts_with("mongodb and postgres hold databases")
+    d.press("n")
+    assert asked(d) == "" && behind(d) == 2
+    d.press("n y")
+    assert behind(d) == 0 && said(d) == "bakery runs the newest images"
+    d.press("n")
+    assert said(d) == "bakery has the newest images"
+    d.press("j n")
+    assert said(d) == "printer has the newest images"
+}
+
+test "the page of images looks first and fetches then" {
+    let d = berth.app_tests.Desk.new()
+    d.press("2 n")
+    assert said(d) == "2 images have a newer one" && d.s.sites[0].newer.len() == 2 && behind(d) == 0
+    d.press("n")
+    assert said(d) == "Fetched 2 images" && d.s.sites[0].newer.is_empty() && behind(d) == 2
+    // One at a time; and what was stopped is told.
+    d.s.fetch(0, ["docker.io/library/redis:8", "docker.io/library/cups:2.4"], "")
+    d.s.fetch(0, ["docker.io/library/no:1"], "")
+    assert said(d) == "Images are being fetched already"
+    d.send(.StopFetching)
+    assert said(d) == "Stopped fetching" && d.s.fetching is .None
+    // What was not fetched is told plainly.
+    d.s.fetch(0, ["docker.io/library/no:1"], "")
+    for _ in 0..4u64 { for c in std.mem.take(mut d.s.calls) {
+        let a = if c.to is .Pull {
+            berth.call.refused("manifest unknown: manifest unknown")
+        } else {
+            berth.call.Answer { good: true, body: std.bytes.of_str("[]")[..].to_vec() }
+        }
+        d.s.answered(c, a)
+    } }
+    assert said(d) == "no:1 could not be fetched"
+}
+
+test "an image is fetched by its name" {
+    let d = berth.app_tests.Desk.new()
+    d.press("a")
+    assert d.s.finder && d.s.items.len() > 3
+    d.type("caddy:2")
+    assert d.s.items.len() == 1 && d.s.items[0].name == "Fetch caddy:2"
+    d.press("enter")
+    let has = false
+    for r in d.s.shelf() { if r.names.contains("docker.io/library/caddy:2") { has = true } }
+    assert !d.s.finder && has
+    d.press("a")
+    d.type("not a name")
+    assert d.s.items.is_empty()
+    // The next search is one for everything again.
+    d.press("esc ctrl-p")
+    d.type("bakery")
+    assert !d.s.items.is_empty()
 }

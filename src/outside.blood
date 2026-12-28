@@ -138,7 +138,9 @@ priv fn send(mut s: berth.app.App) needs { std.sys.Unix, std.sys.Net, std.sys.Fs
             s.answered(c, berth.call.refused(FLOOR))
             continue
         }
-        let wire = berth.http.send(socket, c.how, "${berth.podman.API}${c.path}")
+        let wire = berth.http.send(
+            socket, c.how, if c.whole { c.path.clone() } else { "${berth.podman.API}${c.path}" },
+        )
         let a = berth.call.Asked {
             call: c.clone(), wire: move wire, begun: s.ns, until: s.ns + c.to.patience(), file
         }
@@ -158,6 +160,13 @@ priv fn hear(mut s: berth.app.App) -> bool needs { std.sys.Net, std.sys.Fs, std.
     while k < s.asked.len() {
         s.asked[k].wire.pump()
         let poured = s.asked[k].file < 0 || pour(mut s.asked[k])
+        while s.asked[k].call.to is .Pull && s.asked[k].wire.status == 200 {
+            let .Some(line) = s.asked[k].wire.line() else { break }
+            s.pulled(line)
+            // A registry may think for a while before its next word.
+            if s.asked[k].until > 0 { s.asked[k].until = s.ns + s.asked[k].call.to.patience() }
+            new = true
+        }
         let late = s.ns > s.asked[k].until
         if !s.asked[k].wire.over && poured && !late {
             k += 1

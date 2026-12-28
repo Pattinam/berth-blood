@@ -1,0 +1,67 @@
+/// Names of images, how far they are, and which is newer.
+namespace berth.pull_tests
+
+priv fn bytes(t: str) -> Vec<u8> { std.bytes.of_str(t)[..].to_vec() }
+
+test "names are completed as Docker does" {
+    let long = "a".repeat(64)
+    for (typed, full) in [
+        ("nginx", "docker.io/library/nginx:latest"), (
+            " podman pull nginx:1.29 ", "docker.io/library/nginx:1.29",
+        ), ("deluan/navidrome", "docker.io/deluan/navidrome:latest"),
+        ("quay.io/keycloak/keycloak:26.8", "quay.io/keycloak/keycloak:26.8"), (
+            "attic:5000/web", "attic:5000/web:latest",
+        ), ("nginx:1.29@sha256:$long", "docker.io/library/nginx@sha256:$long"),
+    ] { assert berth.pull.full(typed) == full }
+    for bad in [
+        "", "ng inx", "Nginx", "nginx:", "-x", "a//b", "nginx@sha256:12", "a/../b", "nginx?x=1",
+        "x:t/"
+    ] {
+        assert berth.pull.full(bad) == ""
+    }
+    assert berth.pull.fetchable("docker.io/library/mongo:9")
+        && !berth.pull.fetchable("localhost/web:latest") && !berth.pull.fetchable("web:latest")
+}
+
+test "progress counts layers until bytes are known" {
+    let l = berth.pull.Layers.new()
+    l.take(bytes("{\"status\":\"Pulling fs layer\",\"progressDetail\":{},\"id\":\"a\"}"))
+    l.take(bytes("{\"status\":\"Already exists\",\"progressDetail\":{},\"id\":\"b\"}"))
+    assert l.far() == berth.pull.Far { done: 1, of: 2 }
+    l.take(bytes(
+        "{\"status\":\"Downloading\",\"progressDetail\":{\"current\":30,\"total\":100},\"progress\":\"[=> ]\",\"id\":\"a\"}"
+    ))
+    assert l.far() == berth.pull.Far { done: 30, of: 100, bytes: true }
+    l.take(bytes("{\"status\":\"Download complete\",\"progressDetail\":{},\"id\":\"a\"}"))
+    assert l.far().done == 100 && l.trouble == ""
+    l.take(bytes("{\"error\":\"unexpected EOF\"}"))
+    assert l.trouble == "unexpected EOF"
+}
+
+test "newer is what has none of our numbers" {
+    let said = bytes("{\"manifests\":[{\"digest\":\"sha256:1\"},{\"digest\":\"sha256:2\"}]}")
+    assert berth.pull.compare(said, ["sha256:9", "sha256:2"]) is .Same
+    assert berth.pull.compare(said, ["sha256:9"]) is .Newer
+    // What cannot be compared is not called new.
+    assert berth.pull.compare(said, []) is .Unknown
+    assert berth.pull.compare(bytes("{\"manifests\":null}"), ["sha256:9"]) is .Unknown
+}
+
+test "compose goes before systemd, and a command is not guessed" {
+    let made = berth.podman.Container {
+        id: "1", name: "p-web-1", project: "p", service: "web", unit: "podman-compose@p.service"
+    }
+    let p = berth.projects.Project { name: "p", about: "", boxes: [made.clone()], shorts: ["web"] }
+    assert berth.app.way(p, [made.clone()]) is .Compose { .. }
+    let unit = berth.podman.Container { id: "2", name: "db", unit: "db.service" }
+    let hand = berth.podman.Container { id: "3", name: "hand" }
+    p.boxes = [unit.clone(), hand.clone()]
+    assert berth.app.way(p, [
+        unit.clone(), hand.clone()
+    ]) == berth.app.Way.Units { all: ["db.service"] }
+    assert berth.app.way(p, [hand.clone()]) is .ByHand
+    let line = berth.away.compose_up("", "/x", "toy", ["dev.yaml"], ["web"], true)
+    assert line[2].starts_with(
+        "podman compose -p 'toy' -f 'dev.yaml' up -d --force-recreate 'web'; echo"
+    )
+}
