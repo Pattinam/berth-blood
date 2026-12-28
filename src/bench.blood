@@ -1,0 +1,25 @@
+/// How long berth takes to lay out a picture: `tools/blood-local.sh bench`.
+namespace berth.bench
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let s = berth.Trial.make(5000)
+        let w = ui.Scene.open<berth.Msg>(1024, 1280.0, 820.0)
+        w.prefer(ui.MotionPref.Instant)
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        let text = ui.OutlineText {}
+        for _ in 0..20u64 { w.invalidate(); let _ = w.step_with(s, mut sh, text, berth.draw) }
+        let took: Vec<u64> = []
+        for i in 0..400u64 {
+            let t = std.sys.Clock.now()
+            let _ = s.list.scroll_by(if i < 200 { 37.0 } else { -37.0 })
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, text, berth.draw)
+            took.push(std.sys.Clock.now() - t)
+        }
+        took.sort()
+        std.sys.Stdio.eprintln(
+            "a scrolled picture: half within ${took[200] / 1000} µs, the slowest ${took[399] / 1000} µs, ${w.slab.v.decl.len()} parts"
+        )
+    }
+}

@@ -1,0 +1,110 @@
+/// A trial of the two parts that berth cannot do without: many boxes, and a long log that scrolls.
+namespace berth
+
+pub const TEXT: u8 = ui.FACE_USER
+pub const MONO: u8 = ui.FACE_USER + 1u8
+pub const LINE: f32 = 20.0
+
+@derive(Copy, Eq)
+pub enum Win { Main }
+
+@derive(Copy)
+pub enum Msg { Quit, Wheel { dy: f32 }, Rows { n: f32 } }
+
+pub struct Trial { lines: Vec<str>, list: ui.VList }
+
+pub fn Trial.make(n: u64) -> Trial {
+    let lines: Vec<str> = []
+    let heights: Vec<i64> = []
+    let heads: Vec<bool> = []
+    for i in 0..n {
+        lines.push(
+            "01:20:${i}   web        GET /orders/today 200 in ${i % 90} ms, line ${i} of a long log"
+        )
+        heights.push(ui.engine.units(LINE))
+        heads.push(false)
+    }
+    Trial { lines: move lines, list: ui.VList.from(n + 100, 0, heights, heads, 480.0, 60.0) }
+}
+
+pub fn draw(s: Trial, mut v: ui.View<Msg>) {
+    let ink = ui.Color.srgb(17u8, 28u8, 32u8, 1.0)
+    let ground = ui.Color.srgb(228u8, 233u8, 235u8, 1.0)
+    let panel = ui.Color.srgb(247u8, 249u8, 250u8, 1.0)
+    let hues: [ui.Color] = [
+        ui.Color.srgb(36u8, 104u8, 180u8, 1.0), ui.Color.srgb(196u8, 122u8, 18u8, 1.0),
+        ui.Color.srgb(31u8, 128u8, 105u8, 1.0)
+    ]
+    v.col("root", ui.Box {
+        h: .Fill
+        gap: 14.0
+        style: v.style(ui.Style { bg: .Some(ground), color: .Some(ink), pad: ui.Insets.all(20.0) })
+    }) { mut v =>
+        v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, Msg.Quit)
+        v.key(ui.KeyIn.Char { ch: 'j' }, ui.Mods {}, Msg.Rows { n: 1.0 })
+        v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods {}, Msg.Rows { n: -1.0 })
+        v.text("name", "bakery", v.style(ui.Style {
+            font: ui.Font { size_pt: 26.0, face: TEXT }, color: .Some(ink)
+        }))
+        v.row("deck", ui.Box { gap: 2.0 }) { mut v =>
+            for x in 0..45u64 {
+                let st = v.style(ui.Style { bg: .Some(hues[x / 15]), radius: 2.0 })
+                v.col_ix(x, ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                    for y in 0..5u64 {
+                        v.row_ix(y, ui.Box {
+                            style: st, w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }
+                        }) { mut _v => }
+                    }
+                }
+            }
+        }
+        v.col("panel", ui.Box {
+            h: .Fixed { pt: 480.0 }
+            style: v.style(ui.Style { bg: .Some(panel), radius: 12.0, clip_children: true })
+        }) { mut v =>
+            v.on_input { move e =>
+                match e.kind {
+                    .Wheel { dy, .. } => .Send(Msg.Wheel { dy })
+                    _ => .Pass
+                }
+            }
+            let mono = v.style(ui.Style {
+                font: ui.Font { size_pt: 12.0, face: MONO }
+                color: .Some(ink)
+                pad: ui.Insets { left: 22.0, right: 22.0, top: 2.0, bottom: 2.0 }
+            })
+            let at = s.list.shown()
+            v.list("log", ui.Box { h: .Fill }, at) { mut v =>
+                for i in at.first..at.end {
+                    v.row_ix(i, ui.Box { h: .Fixed { pt: LINE } }) { mut v =>
+                        v.text("t", s.lines[i], mono)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn on(mut s: Trial, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Quit => cmds.quit()
+        .Wheel { dy } => { let _ = s.list.scroll_by(dy) }
+        .Rows { n } => { let _ = s.list.scroll_by(n * LINE) }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host } {
+        let fonts = std.sys.Env.var("BERTH_FONTS") ?? "../rust/assets/fonts"
+        let s = Trial.make(5000)
+        let r = ui.app.Runner.open<Win, Msg>()
+        defer r.close()
+        r.font(TEXT, "${fonts}/Archivo-SemiBold.ttf")
+        r.font(MONO, "${fonts}/CommitMono_400_Regular.otf")
+        while r.next(
+            mut s, |_s, mut sh| { sh.window(.Main, "berth", 1280.0, 820.0) }, |_w, s,
+            mut v| draw(s, mut v), on,
+        ) {}
+        0u8
+    }
+}
