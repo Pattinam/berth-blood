@@ -1,0 +1,223 @@
+/// The sheets to run and to build an image: their fields, what stands beside them, and where all of
+/// it lies.
+namespace berth.app
+
+/// What stands beside a line: what is written there means, and whether to look at it twice.
+@derive(Eq, Show)
+pub struct Note { pub text: str = "", pub mind: bool = false }
+
+fn note(text: str) -> Note { Note { text: text.clone() } }
+fn mind(text: str) -> Note { Note { text: text.clone(), mind: true } }
+
+pub struct Form {
+    pub fields: Vec<Text> = []
+    /// The one that is written in.
+    pub at: u64 = 0
+    pub top: f32 = 0.0
+}
+
+/// Fields of many lines begin with two, and grow to this many.
+pub const MOST: u64 = 6
+
+pub fn Text.rows(t: Text) -> u64 {
+    if t.one { 1 } else { std.num.clamp(t.starts().len(), 2, MOST) }
+}
+
+fn Form.words(f: Form) -> Vec<str> { [t.text.clone() for t in f.fields] }
+
+priv fn Form.changes(f: Form) -> u64 {
+    let n: u64 = 0
+    for t in f.fields { n += t.changes }
+    n
+}
+
+fn Form.keep(mut f: Form, still: bool) { for i in 0..f.fields.len() { f.fields[i].still = still } }
+
+/// Puts something where nothing was written.
+fn Form.set(mut f: Form, i: u64, text: str) {
+    let one = f.fields[i].one
+    f.fields[i] = Text.new(text, one)
+}
+
+/// The notes of a field as they are drawn. Those of many lines stand line by line, as long as all
+/// are in view.
+pub fn beside(t: Text, notes: Vec<Note>) -> Vec<Note> {
+    let rows = t.starts().len()
+    if rows <= MOST { return notes.clone() }
+    let wrong: Vec<Note> = []
+    for i in 0..notes.len() {
+        if notes[i].mind { wrong.push(mind("line ${i + 1}: ${notes[i].text}")) }
+    }
+    if wrong.is_empty() { [note("$rows lines")] } else { wrong }
+}
+
+// ---- where all of it lies, in points of the usual size ------------------------------------------
+
+pub const FORM_HEAD: f32 = 71.0
+pub const FORM_FOOT: f32 = 60.0
+/// The name of a field, the notes beside it, and what is between.
+pub const LABEL: f32 = 112.0
+pub const NOTES: f32 = 236.0
+pub const BETWEEN: f32 = 16.0
+/// From a field's edge to its letters.
+pub const FIELD_X: f32 = 12.0
+pub const FIELD_Y: f32 = 7.0
+/// Under each field.
+pub const APART: f32 = 12.0
+/// A build's lines, and how many of them are seen.
+pub const SAID_LINE: f32 = 20.0
+pub const SAID: f32 = 320.0
+
+pub fn App.form_wide(s: App) -> f32 { std.num.min(s.pal.u(820.0), s.w * 0.94) }
+pub fn App.field_wide(s: App) -> f32 {
+    s.form_wide() - 2.0 - s.pal.u(2.0 * EDIT_PAD + LABEL + NOTES + 2.0 * BETWEEN)
+}
+pub fn App.field_high(s: App, t: Text) -> f32 {
+    s.pal.u(t.rows().to_f32() * EDIT_LINE + 2.0 * FIELD_Y)
+}
+pub fn App.form_rows(s: App, f: Form) -> Vec<f32> {
+    [s.field_high(t) + s.pal.u(APART) for t in f.fields]
+}
+
+/// The part where the fields are: all of them, or as much as the window has room for.
+pub fn App.form_high(s: App, f: Form) -> f32 {
+    std.num.min(sum(s.form_rows(f)), std.num.max(s.h * 0.92 - s.pal.u(FORM_HEAD + FORM_FOOT), 0.0))
+}
+
+/// What is left for the lines of a build.
+pub fn App.said_high(s: App, f: Form) -> f32 {
+    std.num.clamp(
+        s.h * 0.92 - s.pal.u(FORM_HEAD + FORM_FOOT + 20.0) - 3.0 - s.form_high(f),
+        0.0,
+        s.pal.u(SAID),
+    )
+}
+
+/// The field, and the line of it, at a place on the part where the fields are. `of`: only this
+/// field is meant.
+pub fn App.form_hit(s: App, f: Form, y: f32, of: i64) -> (u64, u64) {
+    let rows = s.form_rows(f)
+    let (i, from) = (0u64, 0.0 - f.top)
+    while i + 1 < rows.len() && (if of >= 0 { i.to_i64() < of } else { y >= from + rows[i] }) {
+        from += rows[i]
+        i += 1
+    }
+    let inside = y - from - s.pal.u(FIELD_Y) + f.fields[i].top
+    (i, (std.num.max(inside, 0.0) / s.pal.u(EDIT_LINE)).to_u64())
+}
+
+/// Brings the cursor into view.
+fn App.show_field(s: App, mut f: Form) {
+    let i = f.at
+    let rows = f.fields[i].rows()
+    f.fields[i].show(s.pal.u(EDIT_LINE), s.pal.u(rows.to_f32() * EDIT_LINE), s.cells_in(
+        s.field_wide() - 2.0 * s.pal.u(FIELD_X)
+    ))
+    f.top = reveal(s.form_rows(f), i, f.top, s.form_high(f))
+}
+
+// ---- writing in them ----------------------------------------------------------------------------
+
+/// Does something to the form that is open. Whether it says other things now.
+priv fn App.in_form(mut s: App, f: |mut Form| -> ()) -> bool {
+    let now = std.mem.replace(mut s.run, .None)
+    if move now is .Some(r) {
+        let was = r.form.changes()
+        f(mut r.form)
+        let new = r.form.changes() != was
+        s.show_field(mut r.form)
+        if new {
+            // What was wrong may be right now.
+            r.trouble = ""
+            r.warned = false
+        }
+        s.run = .Some(move r)
+        return new
+    }
+    let now = std.mem.replace(mut s.build, .None)
+    if move now is .Some(b) {
+        let was = b.form.changes()
+        f(mut b.form)
+        let new = b.form.changes() != was
+        s.show_field(mut b.form)
+        if new && !b.going { b.trouble = "" }
+        s.build = .Some(move b)
+        return new
+    }
+    false
+}
+
+/// One of the two sheets is on screen: it has the window for itself.
+pub fn App.forms(s: App) -> bool {
+    s.run is .Some(_) || (if s.build is .Some(b) { b.open } else { false })
+}
+
+/// Something is being written in a sheet.
+pub fn App.sheet(s: App) -> bool { s.edit is .Some(_) || s.forms() }
+
+/// While one of them is open nothing else is done.
+fn App.filling(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    if !s.forms() { return false }
+    match msg {
+        // What the time and the desktop tell, and what the window itself does.
+        .Ready | .Demo | .Size {
+            ..
+        } | .Quit | .CloseWindow | .TextBy { .. } | .CloseNotice => return false
+        .Write { w } => if w is .Key { key, mods } && ui.edit_key(key, mods) is .Paste {
+            s.wants_paste = true
+        } else {
+            let copied = ""
+            let _ = s.in_form { mut f => copied = f.fields[f.at].write(w) }
+            if !copied.is_empty() { s.copy = copied }
+        }
+        .InField { i, w } => { let _ = s.in_form { mut f =>
+            f.at = std.num.min(i, f.fields.len() - 1)
+            let _ = f.fields[f.at].write(w)
+        } }
+        .NextTab => s.next_field(1)
+        .NextField { by } => s.next_field(by)
+        .Wheel { list, dy } => s.wheel_form(list, dy)
+        .PageBy { by } => s.wheel_form(.Lines, by * 0.85 * s.pal.u(SAID))
+        .Aside { by } => s.said_aside(by)
+        .Submit => if s.run is .Some(_) { s.do_run() } else { s.do_build() }
+        .StopBuild => s.stop_build()
+        .Back => if s.run is .Some(_) { s.leave_run() } else { s.leave_build() }
+        _ => {}
+    }
+    if s.run is .Some(_) {
+        cmds.focus(place(RUN_BOX))
+    } else if s.forms() {
+        cmds.focus(place(BUILD_BOX))
+    } else {
+        s.rest(mut cmds)
+    }
+    true
+}
+
+priv fn App.next_field(mut s: App, by: i64) {
+    let _ = s.in_form { mut f =>
+        let n = f.fields.len().to_i64()
+        f.at = ((f.at.to_i64() + by + n) % n).to_u64()
+    }
+}
+
+/// Over the fields the wheel moves them, or the lines of the one it is over; elsewhere what a build
+/// says.
+priv fn App.wheel_form(mut s: App, list: List, dy: f32) {
+    if list is .Lines { return s.move_said(dy) }
+    let now = std.mem.replace(mut s.run, .None)
+    if move now is .Some(r) {
+        r.form.top = within(r.form.top + dy, sum(s.form_rows(r.form)), s.form_high(r.form))
+        s.run = .Some(move r)
+        return
+    }
+    let now = std.mem.replace(mut s.build, .None)
+    if move now is .Some(b) {
+        b.form.top = within(b.form.top + dy, sum(s.form_rows(b.form)), s.form_high(b.form))
+        s.build = .Some(move b)
+    }
+}
+
+fn App.paste_in_form(mut s: App, text: str) {
+    let _ = s.in_form { mut f => f.fields[f.at].paste(text) }
+}

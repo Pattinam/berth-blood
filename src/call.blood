@@ -24,6 +24,15 @@ pub enum For {
     Pull
     /// Whether a registry has a newer one.
     Look { who: u64 }
+    /// What an image says that a container of it wants; for a sheet, by its number.
+    Wants { nth: u64 }
+    /// A container is made, and then it begins.
+    Make { nth: u64 }
+    Begin { nth: u64, id: str }
+    /// Whether it still runs.
+    Watch { id: str }
+    /// The images that are there after one was built.
+    Built { nth: u64 }
     /// Nobody reads it.
     Nothing
 }
@@ -34,6 +43,8 @@ pub struct Call {
     pub how: str = "GET"
     /// After the version, as `/containers/json`.
     pub path: str
+    /// JSON that Podman reads.
+    pub give: str = ""
     /// The path has its version already.
     pub whole: bool = false
     pub to: For
@@ -66,7 +77,11 @@ pub struct Asked {
 pub fn For.patience(f: For) -> u64 {
     let s: u64 = match f {
         .Ping => 5
-        .Details { .. } | .Images | .Volumes | .Names | .Look { .. } => 20
+        .Details { .. } | .Images | .Volumes | .Names | .Look {
+            ..
+        } | .Wants { .. } | .Watch { .. } | .Built { .. } => 20
+        .Make { .. } => 60
+        .Begin { .. } => 120
         .Pull => 300
         _ => 600
     }

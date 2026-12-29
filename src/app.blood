@@ -46,7 +46,11 @@ pub fn Section.about(s: Section) -> str {
 
 /// The lists that scroll.
 @derive(Copy, Eq)
-pub enum List { Side, Boxes, Logs, Found, Shelf, Lines }
+pub enum List { Side, Boxes, Logs, Found, Shelf, Lines, Fields }
+
+/// What is written in the finder, if it is no search: an image's name, or a file to build from.
+@derive(Copy, Eq)
+pub enum Writes { Nothing, Image, Recipe }
 
 /// A setting and its new value.
 @derive(Copy, Eq)
@@ -123,6 +127,19 @@ pub enum Msg {
     UnitOf { site: u64, id: str }
     OpenFile { path: str }
     Write { w: Writing }
+    /// The pointer is at a field of a sheet.
+    InField { i: u64, w: Writing }
+    NextField { by: i64 }
+    /// Does what the sheet that is open says.
+    Submit
+    /// A new container from an image.
+    Run { site: u64, image: str }
+    RunAt { i: u64 }
+    /// Opens the box to find a Containerfile in.
+    AskBuild
+    BuildFrom { site: u64, path: str }
+    ShowBuild
+    StopBuild
     Save
     NextTab
     ToTab { t: Tab }
@@ -235,6 +252,9 @@ pub struct Site {
     pub newer: Vec<str> = []
     /// How long its Podman took to answer, in nanoseconds; 0: not known.
     pub ping: u64 = 0
+    /// The files from which images can be built, as far as somebody has looked.
+    pub recipes: Vec<berth.build_image.Recipe> = []
+    pub recipes_reading: bool = false
 }
 
 fn Site.new(key: str, seen: berth.prefs.Seen) -> Site {
@@ -368,6 +388,19 @@ pub struct App {
     /// A unit's file that is being changed.
     pub edit: Option<Edit> = .None
     told_at_once: Option<(berth.asks.Ask, berth.asks.Told)> = .None
+    /// A new container that is being described; one that berth made, until it is listed, and while
+    /// it is watched.
+    pub run: Option<RunSheet> = .None
+    last_run: u64 = 0
+    awaited: Option<Awaited> = .None
+    pub watching: Option<Watched> = .None
+    /// An image that is being built, or will be.
+    pub build: Option<Build> = .None
+    last_build: u64 = 0
+    /// Builds that are to be stopped, by their numbers.
+    pub halts: Vec<u64> = []
+    /// The command for Podman on this computer.
+    pub podman: Vec<str> = ["podman"]
     /// The sheet went by itself: the keys go back to the list.
     unwritten: bool = false
     /// The clipboard is wanted for it.
@@ -378,8 +411,7 @@ pub struct App {
     /// Only these are offered: what can be done with one thing.
     pub only_items: Vec<Item> = []
     pub find_hint: str = ""
-    /// An image's name is written in the finder.
-    pub getting: bool = false
+    pub writes: Writes = .Nothing
     pub settings_query: ui.TextField = ui.TextField {}
     /// The terminals on this computer, by their places among `berth.away.TERMINALS`.
     pub terminals: Vec<u64> = []
@@ -744,6 +776,7 @@ fn App.arranged(mut s: App, i: u64) {
         // Another container may use what was free, or have left what it used.
         s.read_stores(true)
     }
+    s.meet()
     s.settle()
 }
 
@@ -1136,8 +1169,9 @@ priv fn place(path: [str]) -> ui.Id {
 
 pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let last_g = s.g_at
-    if !(msg is .Ready | .Demo | .Size { .. }) { s.g_at = 0 }
-    if s.editing(msg, mut cmds) {
+    let quiet = msg is .Ready | .Demo | .Size { .. }
+    if !quiet { s.g_at = 0 }
+    if s.editing(msg, mut cmds) || s.filling(msg, mut cmds) {
         s.settle()
         return
     }
@@ -1185,7 +1219,7 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             .Found => s.found_top += dy
             .Shelf => s.shelf_top += dy
             .Logs => s.move_logs(dy)
-            .Lines => {}
+            .Lines | .Fields => {}
         }
         .Site { i } => {
             s.leave_all(mut cmds)
@@ -1229,7 +1263,11 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Want { what, of } => s.want(s.at, what, of)
         .StartStop => s.start_stop()
-        .Chosen { what } => s.do_to_chosen(what)
+        .Chosen { what } => if s.page is .Projects {
+            s.do_to_chosen(what)
+        } else if what is .Restart {
+            s.run_this()
+        }
         .PauseKey => if s.pane is .Boxes && s.chosen() is .Some(c) {
             if c.state is .Paused {
                 s.do_to_chosen(.Resume)
@@ -1285,7 +1323,35 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.edit_unit(mut cmds)
         }
         // Only while a file is changed; see `App.editing`.
-        .OpenFile { .. } | .Write { .. } | .Save => {}
+        .OpenFile {
+            ..
+        } | .Write { .. } | .Save | .InField { .. } | .NextField { .. } | .Submit => {}
+        .Run { site, image } => {
+            s.leave_all(mut cmds)
+            s.go_to(site)
+            s.open_run(site, image)
+        }
+        .RunAt { i } => {
+            s.shelf_at = i
+            s.run_this()
+        }
+        .AskBuild => {
+            s.leave_all(mut cmds)
+            s.look_for_recipes(s.at)
+            s.only_items = []
+            s.writes = .Recipe
+            s.open_finder("A Containerfile or a folder to build from", mut cmds)
+        }
+        .BuildFrom { site, path } => {
+            s.leave_all(mut cmds)
+            s.go_to(site)
+            s.open_build(site, path)
+        }
+        .ShowBuild => {
+            s.leave_all(mut cmds)
+            s.show_build()
+        }
+        .StopBuild => s.stop_build()
         .NextTab => if s.drawer {
             s.tab = match s.tab_on() {
                 .Logs => .Settings
@@ -1325,7 +1391,7 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.leave_all(mut cmds)
             s.turn_to(.Store { kind: .Images })
             s.only_items = []
-            s.getting = true
+            s.writes = .Image
             s.open_finder("Name of an image, such as nginx:1.29", mut cmds)
         }
         .Fetch { name } => {
@@ -1398,7 +1464,7 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Find => if s.finder { s.close_finder(mut cmds) } else {
             s.only_items = []
-            s.getting = false
+            s.writes = .Nothing
             s.open_finder("A project, a container or a command", mut cmds)
         }
         .Finding { change } => {
@@ -1446,6 +1512,12 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.changed()
             }
         }
+    }
+    // One that has just opened has the keys.
+    if quiet { } else if s.run is .Some(_) {
+        cmds.focus(place(RUN_BOX))
+    } else if s.forms() {
+        cmds.focus(place(BUILD_BOX))
     }
     s.settle()
 }

@@ -1,0 +1,357 @@
+/// The sheets to run and to build an image, as they are drawn.
+namespace berth.sheets
+
+/// The card, its title and a line under that; then what `body` puts there.
+priv fn card(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, title: str, more: str, high: f32, t: f32,
+    body: |mut ui.View<berth.app.Msg>| -> (),
+) {
+    let p = s.pal
+    v.col("card", ui.Box {
+        w: berth.view.fixed(s.form_wide())
+        h: berth.view.fixed(high)
+        style: v.style(berth.sheet.card_style(p, p.raise, t, true))
+    }) { mut v =>
+        v.key(.Enter, ui.Mods { cmd: true }, berth.app.Msg.Submit)
+        v.key(.Tab, ui.Mods {}, berth.app.Msg.NextField { by: 1 })
+        v.key(.Tab, ui.Mods { shift: true }, berth.app.Msg.NextField { by: -1 })
+        v.col("head", ui.Box {
+            h: berth.view.fixed(p.u(berth.app.FORM_HEAD))
+            pad: ui.Insets { left: p.u(22.0), right: p.u(22.0), top: p.u(16.0), bottom: 0.0 }
+        }) { mut v =>
+            berth.view.cut(mut v, "title", title, .Fill, p, 19.0, berth.theme.BOLD, p.ink)
+            berth.view.cut(mut v, "more", more, .Fill, p, 13.5, berth.theme.REGULAR, p.soft)
+        }
+        body(mut v)
+    }
+}
+
+/// How high that card is with these fields, and `more` under them.
+priv fn high(s: berth.app.App, f: berth.app.Form, more: f32) -> f32 {
+    s.pal.u(berth.app.FORM_HEAD + berth.app.FORM_FOOT) + s.form_high(f) + more + 2.0
+}
+
+/// One line of a field, with what is chosen of it and the cursor.
+priv fn line(
+    p: berth.theme.Palette, mut v: ui.View<berth.app.Msg>, t: berth.app.Text, i: u64, start: u64,
+    here: bool,
+) {
+    let tall = p.u(berth.app.EDIT_LINE)
+    let font = berth.view.font(p, berth.app.EDIT_SIZE, berth.theme.MONO)
+    let end = t.end_of(start)
+    let first = t.place(start, t.left)
+    let (from, to) = t.chosen()
+    v.row_ix(i, ui.Box { h: berth.view.fixed(tall), align: .Center }) { mut v =>
+        if here && from < to && from <= end && to > start {
+            let a = std.num.clamp(from, first, std.num.max(first, end))
+            let b = std.num.clamp(to, first, std.num.max(first, end))
+            let x = v.measure_text(berth.sheet.drawn(t, first, a), font)
+            let wide = v.measure_text(berth.sheet.drawn(t, a, b), font) + if to > end {
+                p.u(4.0)
+            } else {
+                0.0
+            }
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(x, 0.0, wide, tall), fill: p.sel, radius: 0.0
+            })
+        }
+        if here && !t.still && t.caret >= start && t.caret <= end {
+            let x = v.measure_text(berth.sheet.drawn(t, first, t.caret), font)
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(std.num.max(x - 1.0, 0.0), p.u(2.5), 2.0, tall - p.u(5.0))
+                fill: p.ink
+                radius: 0.0
+            })
+        }
+        berth.view.cut(
+            mut v, "text", berth.sheet.drawn(t, first, end), .Fill, p, berth.app.EDIT_SIZE,
+            berth.theme.MONO, if t.still { p.soft } else { p.ink },
+        )
+    }
+}
+
+/// A field: its name, where one writes, and the words beside it.
+priv fn field(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, i: u64, name: str, t: berth.app.Text,
+    notes: Vec<berth.app.Note>, here: bool,
+) {
+    let p = s.pal
+    let tall = p.u(berth.app.EDIT_LINE)
+    let box = s.field_high(t)
+    v.row_ix(i, ui.Box {
+        h: berth.view.fixed(box + p.u(berth.app.APART))
+        gap: p.u(berth.app.BETWEEN)
+        pad: ui.Insets {
+            left: p.u(berth.app.EDIT_PAD)
+            right: p.u(berth.app.EDIT_PAD)
+            top: 0.0
+            bottom: p.u(berth.app.APART)
+        }
+    }) { mut v =>
+        v.row("name", ui.Box {
+            w: berth.view.fixed(p.u(berth.app.LABEL))
+            h: berth.view.fixed(tall + p.u(2.0 * berth.app.FIELD_Y))
+            align: .Center
+        }) { mut v =>
+            berth.view.cut(mut v, "text", name, .Fill, p, 13.5, berth.theme.MEDIUM, p.soft)
+        }
+        let look = ui.Style {
+            bg: .Some(p.panel)
+            border_w: 1.0
+            border: .Some(if here { p.faint } else { p.line })
+            radius: 8.0
+            clip_children: true
+            pad: ui.Insets.xy(p.u(berth.app.FIELD_X), p.u(berth.app.FIELD_Y))
+        }
+        v.col("box", ui.Box {
+            w: berth.view.fixed(s.field_wide()), h: berth.view.fixed(box), style: v.style(look)
+        }) { mut v =>
+            let starts = t.starts()
+            let seen = p.u(t.rows().to_f32() * berth.app.EDIT_LINE)
+            let at = berth.app.rows_at([tall for _ in starts], t.top, seen)
+            v.list("lines", ui.Box { h: .Fill }, at) { mut v =>
+                for j in at.first..at.end { line(p, mut v, t, j, starts[j], here) }
+            }
+        }
+        v.col("notes", ui.Box {
+            w: .Fill
+            pad: ui.Insets { left: 0.0, right: 0.0, top: p.u(berth.app.FIELD_Y), bottom: 0.0 }
+        }) { mut v =>
+            let all = berth.app.beside(t, notes)
+            for j in 0..std.num.min(all.len(), berth.app.MOST) {
+                v.row_ix(j, ui.Box { h: berth.view.fixed(tall), align: .Center }) { mut v =>
+                    if !all[j].text.is_empty() {
+                        berth.view.cut(
+                            mut v, "text", all[j].text, .Fill, p, 12.5,
+                            if all[j].mind { berth.theme.MEDIUM } else { berth.theme.REGULAR },
+                            if all[j].mind { p.warn } else { p.faint },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// All fields. Keys, letters and the pointer come to the whole of them; the app knows which one is
+/// written in.
+priv fn fields(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, f: berth.app.Form, names: Vec<str>,
+    notes: Vec<Vec<berth.app.Note>>,
+) {
+    let p = s.pal
+    let cell = std.num.max(
+        v.measure_text(
+            "0000000000", berth.view.font(p, berth.app.EDIT_SIZE, berth.theme.MONO),
+        ) / 10.0,
+        1.0,
+    )
+    let left = p.u(berth.app.EDIT_PAD + berth.app.LABEL + berth.app.BETWEEN + berth.app.FIELD_X)
+    let one = f.fields[f.at].one
+    let drags = f.fields[f.at].drags
+    let of = f.at.to_i64()
+    // Where each line of the window leads: the event only knows its place.
+    let rows = s.form_rows(f)
+    v.col("fields", ui.Box {
+        h: berth.view.fixed(s.form_high(f)), style: v.style(ui.Style { clip_children: true })
+    }) { mut v =>
+        let at = berth.app.rows_at(rows, f.top, s.form_high(f))
+        v.list("rows", ui.Box { h: .Fill }, at) { mut v =>
+            for i in at.first..at.end {
+                field(s, mut v, i, names[i], f.fields[i], notes[i], i == f.at)
+            }
+        }
+    }
+    v.describe_click_label(names[f.at])
+    v.on_input { move ev =>
+        let cells = (ev.x - left) / cell
+        match ev.kind {
+            .Key { key, .. } if berth.app.writes(key, ev.mods) && !(
+                one && key is .PageUp | .PageDown
+            ) => .Send(berth.app.Msg.Write { w: .Key { key, mods: ev.mods } })
+            .Text { text } => .Send(berth.app.Msg.Write { w: .Text { text: text.clone() } })
+            .Down { button, clicks } if button is .Left => {
+                let hit = s.form_hit(f, ev.y, -1)
+                .Send(berth.app.Msg.InField {
+                    i: hit.0
+                    w: .Point {
+                        line: hit.1, cells, clicks, extend: ev.mods.shift && hit.0.to_i64() == of
+                    }
+                })
+            }
+            .Move if drags => .Send(berth.app.Msg.Write {
+                w: .Drag { line: s.form_hit(f, ev.y, of).1, cells }
+            })
+            .Up { .. } | .Cancel => .Send(berth.app.Msg.Write { w: .Drop })
+            .Wheel { dy, .. } => .Send(berth.app.Msg.Wheel { list: .Fields, dy })
+            _ => .Pass
+        }
+    }
+}
+
+/// The lowest part: a word on how it stands, and the buttons.
+priv fn foot(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, word: str, mind: bool,
+    buttons: |mut ui.View<berth.app.Msg>| -> (),
+) {
+    let p = s.pal
+    v.row("foot", ui.Box {
+        h: berth.view.fixed(p.u(berth.app.FORM_FOOT))
+        align: .Center
+        gap: p.u(8.0)
+        pad: ui.Insets { left: p.u(22.0), right: p.u(14.0), top: 0.0, bottom: 0.0 }
+    }) { mut v =>
+        v.col("words", ui.Box { w: .Fill }) { mut v =>
+            berth.view.say(
+                mut v, "text", word, p, 12.5,
+                if mind { berth.theme.MEDIUM } else { berth.theme.REGULAR },
+                if mind { p.warn } else { p.soft },
+            )
+        }
+        berth.view.button(mut v, "no", "", "Close", false, "Esc", p, .Back)
+        buttons(mut v)
+    }
+}
+
+/// A new container from an image.
+pub fn run(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
+    let p = s.pal
+    let tall = if s.run is .Some(r) { high(s, r.form, 0.0) } else { 0.0 }
+    berth.sheet.over(
+        mut v, "run-sheet", s.run is .Some(_), p, t,
+        std.num.max((v.vp().h - tall) / 2.0 + 8.0 * (1.0 - t), 1.0),
+    ) { mut v =>
+        let .Some(r) = s.run else { return }
+        let far = if r.key.is_empty() { "" } else { " on ${r.key}" }
+        card(
+            s, mut v, "Run ${berth.words.short(berth.app.tidy(r.image))}$far",
+            "A new container from this image.", tall, t,
+        ) { mut v =>
+            fields(
+                s, mut v, r.form, ["Name", "Ports", "Folders, volumes", "Variables", "Command"],
+                s.run_notes(r),
+            )
+            foot(
+                s,
+                mut v,
+                if !r.trouble.is_empty() {
+                    r.trouble.clone()
+                } else if r.busy {
+                    "Podman makes it and starts it"
+                } else {
+                    ""
+                },
+                !r.trouble.is_empty(),
+            ) { mut v =>
+                berth.view.button(mut v, "yes", "play", "Run", true, "Ctrl Enter", p, .Submit)
+            }
+        }
+    }
+}
+
+/// An image from a Containerfile, and what Podman says while it builds.
+pub fn build(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
+    let p = s.pal
+    let live = s.forms() && s.run is .None
+    let tall: f32 = 0.0
+    if s.build is .Some(b) {
+        tall = high(
+            s, b.form, if b.plan is .Some(_) { s.said_high(b.form) + p.u(20.0) + 3.0 } else { 0.0 },
+        )
+    }
+    berth.sheet.over(
+        mut v, "build-sheet", live, p, t,
+        std.num.max((v.vp().h - tall) / 2.0 + 8.0 * (1.0 - t), 1.0),
+    ) { mut v =>
+        if !live { return }
+        let .Some(b) = s.build else { return }
+        let far = if b.key.is_empty() { "" } else { " on ${b.key}" }
+        let home = ""
+        for x in s.sites { if x.key == b.key { home = x.feed.home.clone() } }
+        let begun = b.plan is .Some(_)
+        card(
+            s, mut v, "Build an image$far", berth.projects.tilde(b.recipe.path, home), tall, t,
+        ) { mut v =>
+            fields(s, mut v, b.form, ["Image", "Folder"], s.build_notes(b))
+            if begun { said(s, mut v, b) }
+            let word = if !b.trouble.is_empty() {
+                b.trouble.clone()
+            } else if !b.going {
+                ""
+            } else if b.far is .Some(f) {
+                berth.app.step_words(f)
+            } else {
+                "Podman reads the file"
+            }
+            foot(s, mut v, word, !b.trouble.is_empty()) { mut v =>
+                if b.going {
+                    berth.view.button(mut v, "stop", "stop", "Stop", false, "", p, .StopBuild)
+                } else {
+                    berth.view.button(
+                        mut v, "yes", "hammer", if begun { "Build again" } else { "Build" }, true,
+                        "Ctrl Enter", p, .Submit,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// How far it is, and its lines.
+priv fn said(s: berth.app.App, mut v: ui.View<berth.app.Msg>, b: berth.app.Build) {
+    let p = s.pal
+    let part = if b.going && b.far is .Some(f) { std.num.clamp(f.part(), 0.0, 1.0) } else { 0.0 }
+    v.row("track", ui.Box {
+        h: berth.view.fixed(2.0), style: v.style(ui.Style { bg: .Some(p.line) })
+    }) { mut v =>
+        v.rect("part", ui.Box {
+            w: berth.view.fixed((s.form_wide() - 2.0) * part)
+            h: berth.view.fixed(2.0)
+            style: v.style(ui.Style { bg: .Some(p.ink) })
+        })
+    }
+    let row = p.u(berth.app.SAID_LINE)
+    let seen = s.said_high(b.form)
+    v.col("ground", ui.Box {
+        h: berth.view.fixed(seen + p.u(20.0))
+        style: v.style(ui.Style { bg: .Some(p.panel), pad: ui.Insets.xy(0.0, p.u(10.0)) })
+    }) { mut v =>
+        let at = berth.app.rows_at([row for _ in b.lines], b.top, seen)
+        v.col("said", ui.Box {
+            h: .Fill, style: v.style(ui.Style { clip_children: true })
+        }) { mut v =>
+            v.list("rows", ui.Box { h: .Fill }, at) { mut v => for i in at.first..at.end {
+                let l = b.lines[i].clone()
+                let loud = berth.build_image.far(l) is .Some(_) || l.starts_with("Error: ")
+                    || berth.words.trouble(l)
+                let ink = if loud {
+                    p.ink
+                } else if l.starts_with("--> ") {
+                    p.faint
+                } else {
+                    p.soft
+                }
+                let from = berth.page.from(l, b.left)
+                v.row_ix(i, ui.Box {
+                    h: berth.view.fixed(row), align: .Center, pad: ui.Insets.xy(p.u(22.0), 0.0)
+                }) { mut v =>
+                    berth.view.cut(mut v, "text", from, .Fill, p, 12.0, berth.theme.MONO, ink)
+                }
+            } }
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Wheel { dy, .. } if !e.mods.shift => .Send(
+                    berth.app.Msg.Wheel { list: .Lines, dy }
+                )
+                .Wheel { dx, dy, .. } => .Send(berth.app.Msg.Aside {
+                    by: if dx + dy > 0.0 { 4 } else { -4 }
+                })
+                _ => .Pass
+            }
+        }
+    }
+    v.rect("rule", ui.Box {
+        style: v.style(ui.Style { bg: .Some(p.line) }), h: berth.view.fixed(1.0)
+    })
+}

@@ -40,8 +40,9 @@ Worth knowing in Blood:
 - `on_input` belongs after the part it listens to. Inside, it does nothing, and nobody says so.
 - A text box is focused by the names of all it lies in (`LOG_BOX` in `app.blood`).
 - Child processes and sockets have to be ended by whoever began them: so `App` only asks, and `outside.blood` does.
-- A text box holds one line, and tells nobody where its cursor is. The editor of units is therefore our own
-  (`Edit` in `units.blood`): one text with a cursor, and all keys through `on_input`.
+- A text box holds one line, and tells nobody where its cursor is. The editor of units and the fields of the sheets
+  are therefore our own (`Text` in `writing.blood`): a text with a cursor, and all keys through `on_input`.
+- `priv` hides a method from the other files of its own namespace too, though not a function.
 - A row paints rectangles only before its first part; later ones are left out without a word.
 - What is wholly unseen cannot have the cursor. A card that fades in begins at 2%, or its text box stays without.
 - A socket that has ended is always ready: whoever still waits for it goes round and round (`Wire.waits`).

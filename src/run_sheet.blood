@@ -1,0 +1,362 @@
+/// The sheet in which a new container is described, and what becomes of it.
+namespace berth.app
+
+pub const RUN_BOX: [str; 5] = ["berth", "run-sheet", "place", "card", "fields"]
+
+/// The fields: name, ports, places, variables, command.
+pub struct RunSheet {
+    nth: u64
+    /// Its computer.
+    pub key: str
+    pub image: str
+    pub form: Form
+    /// What stood there before anybody wrote.
+    begun: Vec<str>
+    /// Why it did not run.
+    pub trouble: str = ""
+    pub busy: bool = false
+    /// Esc was pressed once with something written.
+    warned: bool = false
+}
+
+/// A container that berth made, until it is in the list.
+priv struct Awaited { key: str, id: str, name: str }
+
+/// It is watched for a moment: many a program finds at once that something is missing, and ends.
+priv struct Watched { key: str, id: str, name: str, looks: u64 = 0, at: u64, asked: bool = false }
+
+const LOOKS: u64 = 8
+const QUARTER: u64 = 250_000_000
+
+/// What a new container may not have, or not at the same time.
+fn Site.taken(s: Site) -> berth.run_image.Taken {
+    let t = berth.run_image.Taken {}
+    for p in s.projects { for c in p.boxes {
+        t.names.push(c.name.clone())
+        if c.up() { for x in c.ports { t.ports.push((x.host, c.name.clone())) } }
+    } }
+    for v in s.stores.volumes { t.volumes.push(v.name.clone()) }
+    t
+}
+
+/// The whole path, where `~` is the home on that computer.
+fn Site.whole(s: Site, path: str) -> str {
+    if !s.feed.home.is_empty() && (path == "~" || path.starts_with("~/")) {
+        "${s.feed.home}${path[1..]}"
+    } else {
+        path.clone()
+    }
+}
+
+/// What was written, or what is wrong with it.
+priv fn planned(image: str, w: Vec<str>, home: str) -> Result<berth.run_image.Plan, str> {
+    let name = w[0].trim().clone()
+    if !name.is_empty() && !berth.run_image.named(name) {
+        return .Err("The name may have letters, digits, and _ . - after the first")
+    }
+    let p = berth.run_image.Plan { image: image.clone(), name: move name }
+    for l in berth.run_image.lines(w[1]) {
+        match berth.run_image.port(l.1) {
+            .Ok(x) => p.ports.push(x.clone())
+            .Err(why) => return .Err("Line ${l.0 + 1} of the ports: $why")
+        }
+    }
+    for l in berth.run_image.lines(w[2]) {
+        match berth.run_image.place(l.1, home) {
+            .Ok(x) => p.places.push(x.clone())
+            .Err(why) => return .Err("Line ${l.0 + 1} of the folders and volumes: $why")
+        }
+    }
+    for l in berth.run_image.lines(w[3]) {
+        match berth.run_image.var(l.1) {
+            .Ok(x) => p.vars.push(x.clone())
+            .Err(why) => return .Err("Line ${l.0 + 1} of the variables: $why")
+        }
+    }
+    match berth.run_image.words(w[4]) {
+        .Ok(all) => p.command = all.clone()
+        .Err(why) => return .Err(why)
+    }
+    .Ok(p)
+}
+
+/// A note for each line; `none` says what may be written, where nothing is.
+priv fn each(text: str, none: str, one: |str| -> Note) -> Vec<Note> {
+    if text.trim().is_empty() && !text.contains("\n") { return [note(none)] }
+    let out: Vec<Note> = []
+    for l in text.split("\n") {
+        let t = l.trim().clone()
+        out.push(if t.is_empty() || t.starts_with("#") { note("") } else { one(t) })
+    }
+    out
+}
+
+/// What stands beside each field.
+pub fn App.run_notes(s: App, r: RunSheet) -> Vec<Vec<Note>> {
+    let .Some(i) = s.site_of(r.key) else { return [[], [], [], [], []] }
+    let w = r.form.words()
+    let taken = s.sites[i].taken()
+    let home = s.sites[i].feed.home.clone()
+    let on = if s.sites[i].here() { "this laptop" } else { s.sites[i].key.clone() }
+    let name = w[0].trim().clone()
+    let named = if name.is_empty() {
+        note("Podman finds one")
+    } else if !berth.run_image.named(name) {
+        mind("letters, digits, and _ . -")
+    } else if taken.names.contains(name) {
+        mind("another container has it")
+    } else {
+        note("")
+    }
+    let ports = each(w[1], "8080:80, one in a line") { l =>
+        match berth.run_image.port(l) {
+            .Err(why) => mind(why)
+            .Ok(p) => {
+                let who = ""
+                for t in taken.ports { if t.0 == p.host { who = t.1.clone() } }
+                if !who.is_empty() {
+                    mind("$who has ${p.host} now")
+                } else if p.open() {
+                    mind("open to the network")
+                } else {
+                    note("only on $on")
+                }
+            }
+        }
+    }
+    let places = each(w[2], "data:/data or ~/src:/src:ro") { l =>
+        match berth.run_image.place(l, home) {
+            .Err(why) => mind(why)
+            .Ok(p) => {
+                let only = if p.how.contains("ro") { ", only to read" } else { "" }
+                note(if p.folder() { "a folder of $on$only" } else if taken.volumes.contains(
+                    p.from
+                ) { "a volume that is there$only" } else { "a new volume$only" })
+            }
+        }
+    }
+    let vars = each(w[3], "NAME=value, or a whole .env") { l =>
+        if berth.run_image.var(l) is .Err(why) { mind(why) } else { note("") }
+    }
+    let command = match berth.run_image.words(w[4]) {
+        .Err(_) => mind("a quote does not end")
+        .Ok(all) => note(
+            if all.is_empty() { "as the image says" } else { "instead of the image's own" }
+        )
+    }
+    [[named], ports, places, vars, [command]]
+}
+
+/// R on the page of images: the one at the cursor.
+fn App.run_this(mut s: App) {
+    if !(s.page is .Store { kind: .Images }) || !s.busy.is_empty() { return }
+    let rows = s.shelf()
+    if s.shelf_at < rows.len() { s.open_run(s.at, rows[s.shelf_at].names[0]) }
+}
+
+/// The sheet for a new container from this image.
+fn App.open_run(mut s: App, i: u64, image: str) {
+    if s.sheet() || s.finder || s.ask is .Some(_) { return }
+    if !(s.sites[i].feed.link is .Up) {
+        return s.say("${s.sites[i].name()} is not connected", "", true)
+    }
+    s.notice = .None
+    s.last_run += 1
+    let name = berth.run_image.name_for(image, s.sites[i].taken())
+    let begun: Vec<str> = [name, "", "", "", ""]
+    let fields: Vec<Text> = [
+        Text.new(begun[0], true), Text.new("", false), Text.new("", false), Text.new("", false),
+        Text.new("", true)
+    ]
+    s.run = .Some(RunSheet {
+        nth: s.last_run
+        key: s.sites[i].key.clone()
+        image: image.clone()
+        form: Form { fields }
+        begun
+    })
+    s.ask_for(i, "/images/${berth.http.part(image)}/json", .Wants { nth: s.last_run })
+}
+
+/// Esc: what is written goes only when it is pressed twice.
+fn App.leave_run(mut s: App) {
+    let now = std.mem.replace(mut s.run, .None)
+    if move now is .Some(r) {
+        if !r.busy {
+            if r.form.words() == r.begun || r.warned { return }
+            r.warned = true
+            r.trouble = "Nothing runs yet. Esc once more throws away what you wrote"
+        }
+        s.run = .Some(move r)
+    }
+}
+
+/// Ctrl Enter: makes the container and starts it.
+fn App.do_run(mut s: App) {
+    let now = std.mem.replace(mut s.run, .None)
+    if move now is .Some(r) {
+        if !r.busy && s.site_of(r.key) is .Some(i) {
+            match planned(r.image, r.form.words(), s.sites[i].feed.home) {
+                .Err(why) => r.trouble = why.clone()
+                .Ok(p) => {
+                    r.busy = true
+                    r.form.keep(true)
+                    r.trouble = ""
+                    r.warned = false
+                    s.calls.push(berth.call.Call {
+                        key: r.key.clone()
+                        how: "POST"
+                        path: "/containers/create"
+                        give: berth.run_image.spec(p)
+                        to: .Make { nth: r.nth }
+                    })
+                }
+            }
+        }
+        s.run = .Some(move r)
+    }
+}
+
+/// Podman has answered something about a new container.
+fn App.run_heard(mut s: App, key: str, to: berth.call.For, a: berth.call.Answer) {
+    if to is .Watch { id } { return s.watched_one(id, a) }
+    let now = std.mem.replace(mut s.run, .None)
+    if move now is .Some(r) {
+        let why = if a.good { "" } else { berth.act.plainly(a.why) }
+        match to {
+            .Wants { nth } if nth == r.nth => {
+                if a.good && berth.run_image.wants(a.body) is .Some(w)
+                    && s.site_of(r.key) is .Some(i) {
+                    // It is put where nothing was written yet.
+                    let (ports, places) = berth.run_image.begin_with(
+                        w, r.begun[0], s.sites[i].taken(),
+                    )
+                    for (at, text) in [
+                        (1u64, ports), (2u64, places)
+                    ] { if r.form.fields[at].text.is_empty() {
+                        r.form.set(at, text)
+                        r.begun[at] = text.clone()
+                    } }
+                } else {
+                    r.trouble = if why.is_empty() {
+                        "Podman does not say what the image wants"
+                    } else {
+                        why
+                    }
+                }
+            }
+            .Make { nth } if nth == r.nth => {
+                let id = if a.good { berth.run_image.made(a.body) } else { "" }
+                if id.is_empty() {
+                    r.busy = false
+                    r.form.keep(false)
+                    r.trouble = if why.is_empty() { "Podman did not say what it made" } else { why }
+                } else {
+                    s.calls.push(berth.call.Call {
+                        key: key.clone()
+                        how: "POST"
+                        path: "/containers/${berth.http.part(id)}/start"
+                        to: .Begin { nth, id }
+                    })
+                }
+            }
+            .Begin { nth, id } if nth == r.nth => if a.good {
+                let name = r.form.fields[0].text.trim().clone()
+                s.awaited = .Some(Awaited { key: key.clone(), id: id.clone(), name: name.clone() })
+                s.watching = .Some(Watched {
+                    key: key.clone(), id: id.clone(), name, at: s.ns + QUARTER
+                })
+                s.unwritten = true
+                s.meet()
+                return
+            } else {
+                // It is taken away again, so that its name is free for the next try. Without `v`:
+                // its volumes stay, whoever else they belong to.
+                s.calls.push(berth.call.Call {
+                    key: key.clone()
+                    how: "DELETE"
+                    path: "/containers/${berth.http.part(id)}?force=true"
+                    to: .Nothing
+                })
+                r.busy = false
+                r.form.keep(false)
+                r.trouble = why
+            }
+            _ => {}
+        }
+        s.run = .Some(move r)
+    }
+}
+
+/// The container that was made is in the list: it is chosen, and open with its logs.
+fn App.meet(mut s: App) {
+    let now = std.mem.replace(mut s.awaited, .None)
+    if move now is .Some(a) {
+        let .Some(i) = s.site_of(a.key) else { return }
+        let .Some(at) = s.sites[i].find(a.id) else {
+            s.awaited = .Some(move a)
+            return
+        }
+        let c = s.sites[i].projects[at.0].boxes[at.1].clone()
+        s.go_to(i)
+        s.choose_box(c.id)
+        s.tab = .Logs
+        s.open_box()
+        s.say("${c.name} runs", "", false)
+        let address = s.sites[i].link_of(c)
+        if !address.is_empty() { s.offer("Open $address", .Open { address }) }
+    }
+}
+
+/// Looks again whether it still runs, when it is time.
+fn App.watch(mut s: App) {
+    let now = std.mem.replace(mut s.watching, .None)
+    if move now is .Some(w) {
+        if !w.asked && s.ns >= w.at {
+            w.asked = true
+            s.calls.push(berth.call.Call {
+                key: w.key.clone()
+                path: "/containers/${berth.http.part(w.id)}/json"
+                to: .Watch { id: w.id.clone() }
+            })
+        }
+        s.watching = .Some(move w)
+    }
+}
+
+priv fn App.watched_one(mut s: App, id: str, a: berth.call.Answer) {
+    let now = std.mem.replace(mut s.watching, .None)
+    if move now is .Some(w) {
+        if w.id != id {
+            s.watching = .Some(move w)
+            return
+        }
+        if !a.good { return }
+        let .Some(d) = berth.podman.details(a.body) else { return }
+        if !d.running { return s.ended_at_once(w.key, id, w.name, d.exit) }
+        w.looks += 1
+        w.asked = false
+        w.at = s.ns + QUARTER
+        if w.looks < LOOKS { s.watching = .Some(move w) }
+    }
+}
+
+/// Its program ended as soon as it had begun.
+priv fn App.ended_at_once(mut s: App, key: str, id: str, waited: str, code: i64) {
+    let .Some(i) = s.site_of(key) else { return }
+    let short = s.sites[i].short(id)
+    let name = if short.is_empty() { waited.clone() } else { short }
+    if code == 0 {
+        s.say("$name did its work and has ended", "", false)
+    } else {
+        s.say("$name does not run", "It ended with error $code. Its logs may say why", true)
+    }
+    s.offer("See its logs", .GoBox { site: i, id: id.clone() })
+}
+
+/// What the sheet that is open says, if it can be done.
+pub fn App.run_plan(s: App) -> Option<berth.run_image.Plan> {
+    let .Some(r) = s.run else { return .None }
+    let .Some(i) = s.site_of(r.key) else { return .None }
+    if planned(r.image, r.form.words(), s.sites[i].feed.home) is .Ok(p) { .Some(p) } else { .None }
+}

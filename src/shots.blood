@@ -1,5 +1,6 @@
 /// The demo with one thing open, for pictures: `tools/blood-local.sh shots`, then
-/// `./berth-shots finder|settings|figures|usage|computers|keys|about|dark|attic|boxes|compact`.
+/// `./berth-shots finder|settings|figures|usage|computers|keys|about|dark|attic|boxes|compact`,
+/// or `images|run|from|build|small`.
 namespace berth.shots
 
 pub fn main() {
@@ -27,6 +28,22 @@ pub fn main() {
                     s.on(.ToTab { t: .Unit }, mut cmds)
                 }
                 "edit" => s.on(.EditUnit, mut cmds)
+                "small" => s.seen.window = "[940, 600]"
+                "images" => s.on(.ToPage { page: .Store { kind: .Images } }, mut cmds)
+                "run" => {
+                    s.on(.ToPage { page: .Store { kind: .Images } }, mut cmds)
+                    s.on(.Run { site: 0, image: "docker.io/library/mongo:9.0" }, mut cmds)
+                    berth.demo.settle(mut s)
+                }
+                "from" => s.on(.AskBuild, mut cmds)
+                "build" => {
+                    s.world.pace = 100
+                    s.on(
+                        .BuildFrom { site: 0, path: "/home/you/src/bakery/Containerfile" },
+                        mut cmds,
+                    )
+                    s.on(.Submit, mut cmds)
+                }
                 "compact" => s.on(.Set { to: .Rows { v: .Compact } }, mut cmds)
                 "large" => s.on(.Set { to: .Text { n: 125 } }, mut cmds)
                 _ => {}

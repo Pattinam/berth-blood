@@ -8,7 +8,14 @@ namespace berth.real_tests
 priv fn ask(
     socket: str, how: str, path: str,
 ) -> berth.call.Answer needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
-    let w = berth.http.send(socket, how, "${berth.podman.API}$path")
+    give(socket, how, path, "")
+}
+
+/// The same with something that Podman reads.
+priv fn give(
+    socket: str, how: str, path: str, json: str,
+) -> berth.call.Answer needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let w = berth.http.send(socket, how, "${berth.podman.API}$path", json)
     if w.raw < 0 { return berth.call.refused("no socket") }
     let until = std.sys.Clock.now() + 30_000_000_000
     while !w.over && std.sys.Clock.now() < until {
@@ -117,7 +124,7 @@ test "a real image is compared and fetched" {
         let .Some(socket) = std.sys.Env.var("BERTH_TEST_SOCKET") else { return }
         let name = "docker.io/library/busybox:1.35"
         let w = berth.http.send(
-            socket, "POST", "/v1.41/images/create?fromImage=${berth.http.part(name)}",
+            socket, "POST", "/v1.41/images/create?fromImage=${berth.http.part(name)}", "",
         )
         let l = berth.pull.Layers.new()
         let until = std.sys.Clock.now() + 60_000_000_000
@@ -150,5 +157,83 @@ test "a real image is compared and fetched" {
             "/manifests/${berth.http.part("docker.io/library/busybox:no-such-tag")}/json",
         )
         assert !none.good
+    }
+}
+
+priv fn place(l: str) -> berth.run_image.Place {
+    if berth.run_image.place(l, "") is .Ok(p) {
+        p.clone()
+    } else {
+        berth.run_image.Place { from: "", to: "" }
+    }
+}
+priv fn words(l: str) -> Vec<str> {
+    if berth.run_image.words(l) is .Ok(w) { w.clone() } else { Vec.new() }
+}
+
+/// Makes it and starts it, as the sheet does: its id, or why not.
+priv fn run(
+    socket: str, p: berth.run_image.Plan,
+) -> (str, str) needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let a = give(socket, "POST", "/containers/create", berth.run_image.spec(p))
+    if !a.good { return ("", berth.act.plainly(a.why)) }
+    let id = berth.run_image.made(a.body)
+    let b = ask(socket, "POST", "/containers/$id/start")
+    if b.good { return (id, "") }
+    assert ask(socket, "DELETE", "/containers/$id?force=true").good
+    ("", berth.act.plainly(b.why))
+}
+
+priv fn looked(
+    socket: str, id: str,
+) -> berth.podman.Details needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    if berth.podman.details(ask(socket, "GET", "/containers/$id/json").body) is .Some(d) {
+        return d
+    }
+    assert false
+    berth.podman.Details { id: "" }
+}
+
+@timeout(secs: 120)
+test "real containers are made and run" {
+    provide { std.sys.Host } {
+        let .Some(socket) = std.sys.Env.var("BERTH_TEST_SOCKET") else { return }
+        let image = "docker.io/library/alpine:3.25.1"
+        assert berth.run_image.wants(
+            ask(socket, "GET", "/images/${berth.http.part(image)}/json").body
+        ) is .Some(w) && w == berth.run_image.Wants {}
+        let p = berth.run_image.Plan {
+            image, name: "real-run",
+            ports: [berth.run_image.Port { at: "127.0.0.1", host: 28617, inside: 80 }]
+            places: [place("real-run-data:/data")], vars: [("GREETING", "good \"morning\" ē")]
+            command: words("sh -c 'echo \"$$GREETING\" > /data/x; sleep 100'")
+        }
+        let (id, why) = run(socket, p)
+        assert why == "" && id != ""
+        std.sys.Clock.sleep(std.time.millis(800))
+        let d = looked(socket, id)
+        assert d.running && d.env.contains(("GREETING", "good \"morning\" ē"))
+        assert d.mounts.len() == 1
+
+        p.command = ["true"]
+        assert run(socket, p).1 == "another container has that name"
+        p.name = "real-two"
+        assert run(socket, p).1 == "port 28617 is taken by another program"
+        p.ports = []
+        p.command = words("nosuch --x")
+        assert run(socket, p).1 == "nosuch is no program in the image"
+        p.places = [place("/no/such/folder:/x")]
+        assert run(socket, p).1 == "there is no folder /no/such/folder"
+        p.places = []
+        p.command = words("sh -c 'exit 7'")
+        // None of the tries that failed left anything with its name.
+        let (id, why) = run(socket, p)
+        assert why == ""
+        std.sys.Clock.sleep(std.time.millis(800))
+        let d = looked(socket, id)
+        assert !d.running && d.exit == 7
+        for name in ["real-run", "real-two"] {
+            assert ask(socket, "DELETE", "/containers/$name?force=true&v=true").good
+        }
     }
 }

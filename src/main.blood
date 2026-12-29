@@ -36,7 +36,10 @@ pub fn main() -> u8 {
         if demo {
             s.world.pace = 100
             berth.demo.start(mut s, 45)
-        } else { s.terminals = berth.away.terminals() }
+        } else {
+            s.terminals = berth.away.terminals()
+            s.podman = berth.build_image.podman()
+        }
         if times {
             std.sys.Stdio.eprintln("ready to draw after ${(std.sys.Clock.now() - begun) / 1000} µs")
         }

@@ -365,12 +365,15 @@ fn App.got(mut s: App, move f: Fetching, now: Option<Vec<berth.podman.Image>>) {
         }
     }
     s.sites[i].newer.retain { n => !f.came.contains(n) }
+    // One that was fetched by its name says nothing of the other images.
+    let one = if f.project.is_empty() && f.came.len() == 1 { f.came[0].clone() } else { "" }
     // Whose containers still run the older ones, of all or of the one it was for.
     let behind: Vec<str> = []
     for p in s.sites[i].projects {
-        if (f.project.is_empty() || p.name == f.project) && !s.sites[i].behind(p).is_empty() {
-            behind.push(p.name.clone())
-        }
+        if !f.project.is_empty() && p.name != f.project { continue }
+        let older = false
+        for c in s.sites[i].behind(p) { if one.is_empty() || c.image == one { older = true } }
+        if older { behind.push(p.name.clone()) }
     }
     if i == s.at { s.read_stores(true) }
     let n = new.len()
@@ -412,6 +415,8 @@ fn App.got(mut s: App, move f: Fetching, now: Option<Vec<berth.podman.Image>>) {
             false,
         )
     }
+    // Most likely it was fetched to be run.
+    if behind.is_empty() && !one.is_empty() { s.offer("Run it", .Run { site: i, image: one }) }
 }
 
 // ---- made anew ----------------------------------------------------------------------------------

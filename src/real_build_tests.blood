@@ -1,0 +1,169 @@
+/// Builds with a real Podman, but never yours: here with the one of `tools/test-podman.sh`, and on
+/// the other computer of `tools/test-computer.sh`. Without them these tests do nothing.
+namespace berth.real_build_tests
+
+/// Runs a script to its end, here or on that computer.
+priv fn sh(
+    key: str, script: str, args: Vec<str>,
+) -> berth.asks.Told needs { std.sys.Process, std.sys.Clock } {
+    let k = berth.asks.Asks.new()
+    let out = berth.asks.unreached("not begun")
+    if k.begin(
+        berth.asks.Ask {
+            key: key.clone(), script: script.clone(), args: args.clone(), to: .Recipes
+        },
+        std.sys.Clock.now(),
+    ) {
+        let until = std.sys.Clock.now() + 60_000_000_000
+        while std.sys.Clock.now() < until {
+            if k.next(std.sys.Clock.now()) is .Some(x) {
+                out = x.1.clone()
+                break
+            }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+    }
+    k.close()
+    out
+}
+
+/// Builds, and stops so many milliseconds after it said "at work"; below 0: never. How it ended,
+/// and what it said.
+priv fn build(
+    key: str, podman: Vec<str>, plan: berth.build_image.Plan, stop: i64,
+) -> (i64, Vec<str>) needs { std.sys.Process, std.sys.Clock } {
+    let k = berth.asks.Asks.new()
+    let said: Vec<str> = []
+    let code: i64 = -1
+    assert k.begin(
+        berth.asks.Ask {
+            key: key.clone()
+            script: berth.build_image.BUILD
+            args: berth.build_image.args(plan, podman)
+            to: .Build { nth: 4 }
+        },
+        std.sys.Clock.now(),
+    )
+    let until = std.sys.Clock.now() + 60_000_000_000
+    while std.sys.Clock.now() < until {
+        while k.said() is .Some(x) {
+            assert x.0 == 4
+            for l in x.1 {
+                said.push(l.clone())
+                if l == "at work" && stop >= 0 {
+                    std.sys.Clock.sleep(std.time.millis(stop))
+                    k.halt(4)
+                }
+            }
+        }
+        if k.next(std.sys.Clock.now()) is .Some(x) {
+            for l in berth.asks.lines(x.1.said.clone()) { said.push(l.clone()) }
+            for l in x.1.why.lines() { said.push(l.clone()) }
+            code = x.1.code
+            break
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    k.close()
+    (code, said)
+}
+
+@timeout(secs: 180)
+test "real images are built, and a build is stopped" {
+    provide { std.sys.Host } {
+        let .Some(whole) = std.sys.Env.var("BERTH_TEST_PODMAN") else { return }
+        let podman = whole.split_whitespace()
+        let folder = sh(
+            "",
+            "d=$$(mktemp -d); mkdir \"$$d/a shop\"; echo good morning > \"$$d/a shop/greeting\"; echo \"$$d/a shop\"",
+            [],
+        ).text().trim().clone()
+        let base = "docker.io/library/alpine:3.25.1"
+        let write = "printf 'FROM %s\\n%b\\n' \"$2\" \"$3\" > \"$1\""
+        let file = "$folder/web.Containerfile"
+        let plan = berth.build_image.Plan {
+            file: file.clone(), folder: folder.clone(), image: "localhost/real-built:1"
+        }
+        let _ = sh("", write, [file.clone(), base.clone(), "COPY greeting /\\nRUN cat /greeting"])
+        let (code, said) = build("", podman, plan, -1)
+        assert code == 0 && said.contains("good morning")
+        let far: Option<berth.build_image.Far> = .None
+        for l in said { if berth.build_image.far(l) is .Some(f) { far = .Some(f) } }
+        assert far is .Some(f) && f.step == 3 && f.steps == 3
+        // A folder is enough, when its file has one of the usual names.
+        for name in ["Dockerfile", "Containerfile"] {
+            let _ = sh("", write, ["$folder/$name", base.clone(), "RUN echo from the $name"])
+            let (code, said) = build(
+                "",
+                podman,
+                berth.build_image.Plan {
+                    file: "$folder/", folder: folder.clone(), image: "localhost/real-built:1"
+                },
+                -1,
+            )
+            assert code == 0 && said.contains("from the $name")
+        }
+        let _ = sh("", write, [file.clone(), base.clone(), "RUN exit 3"])
+        let (code, said) = build("", podman, plan, -1)
+        assert code != 0 && berth.build_image.why(said) == "RUN exit 3 ended with error 3"
+        // Stopped while it works; and nothing goes on behind it, however soon it was.
+        for i in 0..4i64 {
+            let nap = "sleep 7$i.1"
+            let _ = sh("", write, [
+                file.clone(),
+                base.clone(),
+                "${if i == 2 { "USER nobody\\n" } else { "" }}RUN echo at work; $nap; echo done",
+            ])
+            let begun = std.sys.Clock.now()
+            let (code, said) = build("", podman, plan, 20 * i)
+            assert code != 0 && said.contains("at work") && !said.contains("done")
+            assert std.sys.Clock.now() - begun < 20_000_000_000
+            std.sys.Clock.sleep(std.time.millis(500))
+            assert sh("", "pgrep -fx \"$1\"", [nap.clone()]).text() == ""
+        }
+        let found = berth.build_image.recipes(
+            sh("", berth.build_image.FIND, [folder.clone()]).text()
+        )
+        assert found.contains(berth.build_image.Recipe { path: file.clone() })
+        let _ = sh(
+            "",
+            "rm \"$1\"/web.Containerfile \"$1\"/Dockerfile \"$1\"/Containerfile \"$1\"/greeting && rmdir \"$1\" \"$${1%/*}\"",
+            [folder.clone()],
+        )
+        let _ = sh("", "\"$@\" rmi -f localhost/real-built:1", podman.clone())
+    }
+}
+
+/// `tools/test-computer.sh tools/blood-local.sh test berth.real_build_tests`
+@timeout(secs: 180)
+test "a real computer builds an image" {
+    provide { std.sys.Host } {
+        let .Some(key) = std.sys.Env.var("BERTH_TEST_COMPUTER") else { return }
+        let base = sh(
+            key, "podman images --format '{{.Repository}}:{{.Tag}}' | head -1", [],
+        ).text().trim().clone()
+        let write = "mkdir -p \"$$HOME/a shop\"; printf 'FROM %s\\n%b\\n' \"$1\" \"$2\" > \"$$HOME/a shop/Containerfile\""
+        let _ = sh(key, write, [base.clone(), "COPY Containerfile /\\nRUN echo made there"])
+        let here = [r.clone() for r in berth.build_image.recipes(
+            sh(key, berth.build_image.FIND, []).text()
+        ) if r.path.contains("/a shop/")]
+        assert here.len() == 1
+        let plan = berth.build_image.Plan {
+            file: here[0].path.clone(), folder: here[0].folder(), image: "localhost/shop:1"
+        }
+        let (code, said) = build(key, ["podman"], plan, -1)
+        assert code == 0 && said.contains("made there")
+        assert sh(
+            key, "podman images --format '{{.Repository}}:{{.Tag}}'", [],
+        ).text().contains("localhost/shop:1")
+        let _ = sh(key, write, [base.clone(), "RUN echo at work; sleep 62"])
+        let (code, _) = build(key, ["podman"], plan, 0)
+        assert code != 0
+        let gone = false
+        for _ in 0..40u64 { if !gone {
+            std.sys.Clock.sleep(std.time.millis(250))
+            gone = sh(key, "pgrep -fx 'sleep 62' || echo none", []).text().trim() == "none"
+        } }
+        assert gone
+    }
+}

@@ -248,7 +248,7 @@ priv fn says(d: Desk) -> str { if d.s.notice is .Some(n) { n.text.clone() } else
 priv fn edited(d: Desk) -> str { if d.s.edit is .Some(e) { e.whole() } else { "none" } }
 priv fn trouble(d: Desk) -> str { if d.s.edit is .Some(e) { e.trouble.clone() } else { "none" } }
 priv fn chosen(d: Desk) -> str {
-    if d.s.edit is .Some(e) { e.text[e.chosen().0..e.chosen().1].clone() } else { "none" }
+    if d.s.edit is .Some(e) { e.t.text[e.t.chosen().0..e.t.chosen().1].clone() } else { "none" }
 }
 /// The cursor goes to the beginning of the line that has this.
 priv fn to_line(mut d: Desk, what: str) {

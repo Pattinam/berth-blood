@@ -6,7 +6,7 @@ namespace berth.sheet
 
 /// The dim layer, and a card on it that is `t` of the way there. On its way out (`live` is false)
 /// it only fades: keys and presses already go to what is under it.
-priv fn over(
+pub fn over(
     mut v: ui.View<berth.app.Msg>, key: str, live: bool, p: berth.theme.Palette, t: f32, top: f32,
     card: |mut ui.View<berth.app.Msg>| -> (),
 ) {
@@ -36,7 +36,7 @@ priv fn over(
     }
 }
 
-priv fn card_style(p: berth.theme.Palette, ground: ui.Color, t: f32, live: bool) -> ui.Style {
+pub fn card_style(p: berth.theme.Palette, ground: ui.Color, t: f32, live: bool) -> ui.Style {
     ui.Style {
         overlay: true, blocks_input: live, clip_children: true
         bg: .Some(ground), border_w: 1.0, border: .Some(p.line), radius: 14.0
@@ -94,8 +94,14 @@ pub fn finder(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
                         berth.view.say(
                             mut v,
                             "text",
-                            if s.getting {
+                            if s.writes is .Image {
                                 "This is not the name of an image"
+                            } else if s.writes is .Recipe {
+                                if s.sites[s.at].recipes_reading {
+                                    "Looking through your folders"
+                                } else {
+                                    "No Containerfile is called so. Write where it is, from / or ~"
+                                }
                             } else {
                                 "Nothing has that name"
                             },
@@ -166,7 +172,7 @@ pub fn finder(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
 // ---- a unit's file ------------------------------------------------------------------------------
 
 /// A piece of a line as it is drawn.
-priv fn drawn(e: berth.app.Edit, from: u64, to: u64) -> str {
+pub fn drawn(e: berth.app.Text, from: u64, to: u64) -> str {
     if from >= to { return "" }
     let piece = e.text[from..to].clone()
     piece.replace("\t", "    ")
@@ -174,7 +180,7 @@ priv fn drawn(e: berth.app.Edit, from: u64, to: u64) -> str {
 
 /// One line of the file, with what is chosen of it and the cursor.
 priv fn edit_line(
-    s: berth.app.App, mut v: ui.View<berth.app.Msg>, e: berth.app.Edit, i: u64, start: u64,
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, e: berth.app.Text, i: u64, start: u64,
     here: bool,
 ) {
     let p = s.pal
@@ -222,7 +228,7 @@ priv fn edit_line(
 
 /// The text of the file. Keys, letters and the pointer all come to it, and it keeps the cursor
 /// itself.
-priv fn editor(s: berth.app.App, mut v: ui.View<berth.app.Msg>, e: berth.app.Edit) {
+priv fn editor(s: berth.app.App, mut v: ui.View<berth.app.Msg>, e: berth.app.Text) {
     let p = s.pal
     let high = p.u(berth.app.EDIT_LINE)
     let starts = e.starts()
@@ -304,7 +310,7 @@ pub fn unit(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
                 style: v.style(ui.Style { bg: .Some(p.line) }), h: berth.view.fixed(1.0)
             })
             v.spacer("over", berth.view.fixed(0.0), berth.view.fixed(p.u(12.0)))
-            editor(s, mut v, e)
+            editor(s, mut v, e.t)
             v.spacer("under", berth.view.fixed(0.0), berth.view.fixed(p.u(12.0)))
             v.rect("rule below", ui.Box {
                 style: v.style(ui.Style { bg: .Some(p.line) }), h: berth.view.fixed(1.0)
@@ -381,8 +387,10 @@ pub fn question(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
 pub fn notice(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
     let p = s.pal
     let .Some(n) = s.notice else { return }
-    // Over the card that tells of images, if it is there.
-    let above = s.over_foot() + (if s.fetching is .Some(_) { 66.0 } else { 0.0 })
+    // Over the cards that tell how far something is, if they are there.
+    let above = s.over_foot() + (
+        if s.fetching is .Some(_) { CARD_HIGH } else { 0.0 }
+    ) + (if s.building_apart() { CARD_HIGH } else { 0.0 })
     v.col("notice", ui.Box {
         h: .Fill
         align: .Center
@@ -436,39 +444,19 @@ pub fn notice(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
     }
 }
 
-/// How far the fetching of images is.
-pub fn fetching(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
-    let p = s.pal
-    let .Some(f) = s.fetching else { return }
-    let n = f.names.len()
-    let far = f.layers.far()
-    let place = if s.sites[s.at].key == f.key {
-        ""
-    } else if f.key.is_empty() {
-        " on This laptop"
-    } else {
-        " on ${f.key}"
-    }
-    let (text, more) = ("Asking for newer images", "${f.at} of $n$place")
-    let part = f.at.to_f32() / std.num.max(n, 1).to_f32()
-    if !f.looking {
-        text = "Fetching ${if f.at < n { berth.app.tidy(f.names[f.at]) } else { "" }}"
-        more = if far.bytes {
-            "${berth.words.memory(far.done)} of ${berth.words.memory(far.of)}"
-        } else {
-            ""
-        }
-        if n > 1 {
-            more = "$more${if more.is_empty() { "" } else { ", " }}image ${std.num.min(f.at + 1, n)} of $n"
-        }
-        more = "$more$place"
-        part = if far.of == 0 { 0.0 } else { far.done.to_f32() / far.of.to_f32() }
-    }
-    v.col("fetching", ui.Box {
+/// So much room a card takes at the lower edge.
+const CARD_HIGH: f32 = 66.0
+
+/// A card at the lower edge that tells how far something is: `part` from 0 to 1.
+priv fn far_card(
+    mut v: ui.View<berth.app.Msg>, key: str, sign: str, text: str, more: str, part: f32,
+    bottom: f32, p: berth.theme.Palette, open: Option<berth.app.Msg>, move stop: berth.app.Msg,
+) {
+    v.col(key, ui.Box {
         h: .Fill
         align: .Center
         justify: .End
-        pad: ui.Insets { left: p.u(20.0), right: p.u(20.0), top: 0.0, bottom: p.u(s.over_foot()) }
+        pad: ui.Insets { left: p.u(20.0), right: p.u(20.0), top: 0.0, bottom: p.u(bottom) }
         style: v.style(ui.Style { overlay: true, blocks_input: false })
     }) { mut v =>
         let look = ui.Style {
@@ -486,7 +474,11 @@ pub fn fetching(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
         v.row("card", ui.Box {
             w: berth.view.fixed(wide), align: .Center, gap: p.u(12.0), style: v.style(look)
         }) { mut v =>
-            berth.view.icon(mut v, "sign", "arrow-down", 18.0, p.soft, p)
+            if open is .Some(m) {
+                v.on_click(m.clone())
+                v.describe_click_label("$text, $more")
+            }
+            berth.view.icon(mut v, "sign", sign, 18.0, p.soft, p)
             v.col("words", ui.Box { w: .Fill, gap: p.u(6.0) }) { mut v =>
                 v.row("line", ui.Box { align: .Center, gap: p.u(10.0) }) { mut v =>
                     berth.view.cut(mut v, "text", text, .Fill, p, 13.5, berth.theme.SEMIBOLD, p.ink)
@@ -504,9 +496,62 @@ pub fn fetching(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
                     })
                 }
             }
-            berth.view.tap(mut v, "stop", "x", 28.0, "Stop", p.sel, p, .StopFetching)
+            berth.view.tap(mut v, "stop", "x", 28.0, "Stop", p.sel, p, move stop)
         }
     }
+}
+
+priv fn place_of(s: berth.app.App, key: str) -> str {
+    if s.sites[s.at].key == key {
+        ""
+    } else if key.is_empty() {
+        " on This laptop"
+    } else {
+        " on $key"
+    }
+}
+
+/// An image that is built while its sheet is closed.
+pub fn building(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let .Some(b) = s.build else { return }
+    let (more, part) = if b.far is .Some(f) {
+        (berth.app.step_words(f), f.part())
+    } else {
+        ("", 0.0f32)
+    }
+    far_card(
+        mut v, "building", "hammer", "Building ${berth.app.tidy(b.image())}",
+        "$more${place_of(s, b.key)}", part,
+        s.over_foot() + (if s.fetching is .Some(_) { CARD_HIGH } else { 0.0 }), s.pal,
+        .Some(.ShowBuild), .StopBuild,
+    )
+}
+
+/// How far the fetching of images is.
+pub fn fetching(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    let .Some(f) = s.fetching else { return }
+    let n = f.names.len()
+    let far = f.layers.far()
+    let place = place_of(s, f.key)
+    let (text, more) = ("Asking for newer images", "${f.at} of $n$place")
+    let part = f.at.to_f32() / std.num.max(n, 1).to_f32()
+    if !f.looking {
+        text = "Fetching ${if f.at < n { berth.app.tidy(f.names[f.at]) } else { "" }}"
+        more = if far.bytes {
+            "${berth.words.memory(far.done)} of ${berth.words.memory(far.of)}"
+        } else {
+            ""
+        }
+        if n > 1 {
+            more = "$more${if more.is_empty() { "" } else { ", " }}image ${std.num.min(f.at + 1, n)} of $n"
+        }
+        more = "$more$place"
+        part = if far.of == 0 { 0.0 } else { far.done.to_f32() / far.of.to_f32() }
+    }
+    far_card(
+        mut v, "fetching", "arrow-down", text, more, part, s.over_foot(), p, .None, .StopFetching,
+    )
 }
 
 // ---- the settings -------------------------------------------------------------------------------
@@ -582,7 +627,7 @@ priv const HANDLES: (str, str, str) = ("Threads and open files", "", "handles de
 priv const ADD: (str, str, str) = ("", "", "computers add a computer ssh host machine")
 
 /// The keys as the settings list them.
-priv const KEYS: [(str, str, str); 31] = [
+priv const KEYS: [(str, str, str); 34] = [
     ("Move up and down", "J", "K"), ("Projects, containers", "H", "L"),
     ("First, last", "G G", "Shift G"),
     ("Start or stop what is chosen", "S", ""), ("Restart it", "R", ""),
@@ -595,9 +640,10 @@ priv const KEYS: [(str, str, str); 31] = [
     ("Its unit file, to change it", "E", ""), ("Folder of the project", "F", ""),
     ("Open the address", "O", ""), ("Search what is on screen", "/", "Ctrl F"),
     ("Projects, images, volumes", "1 2", "3"),
-    ("Choose an image or a volume", "Space", ""), ("Save copies of the chosen volumes", "C", ""), (
-        "Newer images, for the project or for all", "N", "",
-    ), ("Get an image", "A", ""), ("Next computer", "M", ""),
+    ("Choose an image or a volume", "Space", ""), ("Save copies of the chosen volumes", "C", ""),
+    ("Newer images, for the project or for all", "N", ""), ("Get an image", "A", ""),
+    ("Run the image at the cursor", "R", ""), ("Build an image", "B", ""),
+    ("Do what a sheet says: run, build", "Ctrl Enter", ""), ("Next computer", "M", ""),
     ("Find anything, or run a command", "Ctrl P", ""),
     ("Larger or smaller text", "Ctrl +", "Ctrl -"), ("Text of the usual size", "Ctrl 0", ""),
     ("Settings", "Ctrl ,", ""), ("Close what is open", "Esc", ""),

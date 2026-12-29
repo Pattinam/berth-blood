@@ -84,6 +84,12 @@ pub fn App.told(mut s: App, a: berth.asks.Ask, t: berth.asks.Told) {
             let _ = s.hear(i, .Said { who, all: berth.quadlet.journal(t.text()) })
         }
         .Save { path } => s.saved(i, path, t)
+        .Recipes => s.recipes_came(i, t)
+        .Build { nth } => {
+            // The last line may have had no end.
+            if !t.said.is_empty() { s.building(nth, berth.asks.lines(t.said)) }
+            s.build_told(nth, t)
+        }
     }
     s.settle()
 }
@@ -156,276 +162,47 @@ pub fn App.unit_notes(s: App, u: berth.quadlet.Unit) -> Vec<(str, bool)> {
 
 // ---- changing one -------------------------------------------------------------------------------
 
-/// A unit's file while it is changed. `ui` has no box of more than one line on Linux, and those of
-/// one line keep to themselves where the cursor is: so this is an editor of our own. All of it is
-/// one text, with a cursor and the other end of what is chosen, as places in its bytes.
+/// A unit's file while it is changed.
 pub struct Edit {
     /// Its computer.
     pub key: str
     pub unit: berth.quadlet.Unit
     /// Without its last line break.
-    pub text: str
-    pub anchor: u64 = 0
-    pub caret: u64 = 0
-    /// The column that the cursor keeps to on its way up and down, in letters; -1: its own.
-    priv goal: i64 = -1
-    pub top: f32 = 0.0
-    /// So many letters are out of sight to the left.
-    pub left: u64 = 0
-    /// The pointer is choosing.
-    pub drags: bool = false
+    pub t: Text
     /// Why it was not kept.
     pub trouble: str = ""
     pub saving: bool = false
     /// Esc was pressed once with something unsaved.
     priv warned: bool = false
-    /// How it was before each change, and after those that were taken back; with the cursor.
-    priv past: Vec<(str, u64)> = []
-    priv future: Vec<(str, u64)> = []
-    /// Letters written one after the other are one change: the cursor was here after the last.
-    priv wrote: i64 = -1
-}
-
-@derive(Eq)
-pub enum Writing {
-    Key { key: ui.KeyIn, mods: ui.Mods }
-    Text { text: str }
-    /// The pointer at a line, and so many letters from its left edge.
-    Point { line: u64, cells: f32, clicks: u32, extend: bool }
-    Drag { line: u64, cells: f32 }
-    Drop
-}
-
-/// Whether the editor wants this key; the others belong to the window.
-pub fn writes(key: ui.KeyIn, mods: ui.Mods) -> bool {
-    if mods.ctrl || mods.opt && !(key is .Left | .Right | .Backspace | .Delete) { return false }
-    !(ui.edit_key(key, mods) is .Pass) || key is .Up | .Down | .PageUp | .PageDown | .Enter | .Space
 }
 
 fn Edit.new(key: str, unit: berth.quadlet.Unit) -> Edit {
     let text = unit.text.clone()
     if text.ends_with("\n") { text = text[..text.len() - 1].clone() }
-    Edit { key: key.clone(), unit: unit.clone(), text: move text }
+    let t = Text.new(text, false)
+    t.still = !unit.own
+    Edit { key: key.clone(), unit: unit.clone(), t: move t }
 }
 
 /// As it goes into the file.
-pub fn Edit.whole(e: Edit) -> str { if e.text.is_empty() { "" } else { "${e.text}\n" } }
+pub fn Edit.whole(e: Edit) -> str { if e.t.text.is_empty() { "" } else { "${e.t.text}\n" } }
 
 pub fn Edit.changed(e: Edit) -> bool { e.whole() != e.unit.text && e.whole() != "${e.unit.text}\n" }
-
-pub fn Edit.chosen(e: Edit) -> (u64, u64) {
-    (std.num.min(e.anchor, e.caret), std.num.max(e.anchor, e.caret))
-}
-
-/// Where the lines begin.
-pub fn Edit.starts(e: Edit) -> Vec<u64> {
-    let out: Vec<u64> = [0]
-    for i in 0..e.text.len() { if e.text.byte(i) == '\n' { out.push(i + 1) } }
-    out
-}
-
-/// The end of the line that begins there.
-pub fn Edit.end_of(e: Edit, from: u64) -> u64 {
-    let i = from
-    while i < e.text.len() && e.text.byte(i) != '\n' { i += 1 }
-    i
-}
-
-priv fn Edit.start_of(e: Edit, at: u64) -> u64 {
-    let i = at
-    while i > 0 && e.text.byte(i - 1) != '\n' { i -= 1 }
-    i
-}
-
-pub fn Edit.line(e: Edit) -> u64 {
-    let n: u64 = 0
-    for i in 0..e.caret { if e.text.byte(i) == '\n' { n += 1 } }
-    n
-}
-
-/// A tab is as wide as four letters.
-pub const TAB: u64 = 4
-
-/// So many letters are between two places of a line.
-pub fn Edit.cells(e: Edit, from: u64, to: u64) -> u64 {
-    let (i, n) = (from, 0u64)
-    while i < to {
-        n += if e.text.byte(i) == '\t' { TAB } else { 1 }
-        i = std.num.max(e.step(i, true, .Grapheme), i + 1)
-    }
-    n
-}
-
-/// The place in the line that begins at `from` that is so many letters in.
-pub fn Edit.place(e: Edit, from: u64, cells: u64) -> u64 {
-    let (i, n, end) = (from, 0u64, e.end_of(from))
-    while i < end && n < cells {
-        n += if e.text.byte(i) == '\t' { TAB } else { 1 }
-        i = std.num.max(e.step(i, true, .Grapheme), i + 1)
-    }
-    std.num.min(i, end)
-}
-
-priv fn Edit.step(e: Edit, from: u64, right: bool, unit: ui.CaretUnit) -> u64 {
-    ui.edit_step(std.bytes.of_str(e.text), 0, e.text.len(), from, right, unit)
-}
-
-priv fn Edit.go(mut e: Edit, to: u64, extend: bool) {
-    e.caret = std.num.min(to, e.text.len())
-    if !extend { e.anchor = e.caret }
-    e.goal = -1
-    e.wrote = -1
-}
-
-/// So many lines down, or up. Beyond the first and the last it goes to the very beginning and end.
-priv fn Edit.lines_on(mut e: Edit, by: i64, extend: bool) {
-    let all = e.starts()
-    let at = e.line()
-    let goal = if e.goal >= 0 { e.goal.to_u64() } else { e.cells(all[at], e.caret) }
-    let to = at.to_i64() + by
-    if to < 0 && at == 0 { return e.go(0, extend) }
-    if to >= all.len().to_i64() && at + 1 == all.len() { return e.go(e.text.len(), extend) }
-    let place = e.place(all[std.num.clamp(to, 0, all.len().to_i64() - 1).to_u64()], goal)
-    e.go(place, extend)
-    e.goal = goal.to_i64()
-}
-
-/// Puts a text in the place of another. `letters`: written by hand, and one change with those
-/// before.
-priv fn Edit.put(mut e: Edit, from: u64, to: u64, text: str, letters: bool) {
-    if !e.unit.own || e.saving || from == to && text.is_empty() { return }
-    if !letters || from != to || e.wrote != from.to_i64() {
-        if e.past.len() >= 500 { let _ = e.past.remove(0) ?? return }
-        e.past.push((e.text.clone(), e.caret))
-    }
-    e.future = []
-    e.text = "${e.text[..from]}$text${e.text[to..]}"
-    e.go(from + text.len(), false)
-    if letters { e.wrote = e.caret.to_i64() }
-    e.warned = false
-}
-
-pub fn Edit.paste(mut e: Edit, text: str) {
-    let (from, to) = e.chosen()
-    e.put(from, to, text.replace("\r\n", "\n"), false)
-}
-
-/// Back to how it was, or forth again.
-priv fn Edit.turn_back(mut e: Edit, back: bool) {
-    if e.saving { return }
-    let now = (e.text.clone(), e.caret)
-    let was = if back { e.past.pop() ?? return } else { e.future.pop() ?? return }
-    if back { e.future.push(move now) } else { e.past.push(move now) }
-    e.text = was.0.clone()
-    e.go(was.1, false)
-}
-
-/// What is to be put on the clipboard, if anything.
-fn Edit.write(mut e: Edit, w: Writing) -> str {
-    let (from, to) = e.chosen()
-    match w {
-        .Text { text } => e.put(from, to, text, true)
-        .Drop => e.drags = false
-        .Drag { line, cells } => if e.drags { e.go(e.at_point(line, cells), true) }
-        .Point { line, cells, clicks, extend } => {
-            let at = e.at_point(line, cells)
-            let first = e.start_of(at)
-            let end = e.end_of(first)
-            e.drags = clicks < 2
-            e.go(at, extend)
-            if clicks == 2 {
-                let run = ui.edit_run(std.bytes.of_str(e.text), first, end - first, at - first)
-                e.go(first + run.0, false)
-                e.go(first + run.1, true)
-            }
-            if clicks > 2 {
-                e.go(first, false)
-                e.go(end, true)
-            }
-        }
-        .Key { key, mods } => match ui.edit_key(key, mods) {
-            .Move { unit, right, extend } => {
-                // Ctrl with Home and End goes over all of it.
-                let to_end = if mods.cmd {
-                    if right { e.text.len() } else { 0 }
-                } else if right {
-                    e.end_of(e.caret)
-                } else {
-                    e.start_of(e.caret)
-                }
-                if unit is .Line {
-                    e.go(to_end, extend)
-                } else if !extend && from != to && unit is .Grapheme {
-                    e.go(if right { to } else { from }, false)
-                } else {
-                    e.go(e.step(e.caret, right, unit), extend)
-                }
-            }
-            .Delete { unit, right } => if from != to { e.put(from, to, "", false) } else {
-                let other = e.step(e.caret, right, unit)
-                e.put(std.num.min(other, e.caret), std.num.max(other, e.caret), "", false)
-            }
-            .SelectAll => {
-                e.go(0, false)
-                e.go(e.text.len(), true)
-            }
-            .Copy => return e.text[from..to].clone()
-            .Cut => {
-                let out = e.text[from..to].clone()
-                e.put(from, to, "", false)
-                return out
-            }
-            .Undo => e.turn_back(true)
-            .Redo => e.turn_back(false)
-            _ => match key {
-                .Up => e.lines_on(-1, mods.shift)
-                .Down => e.lines_on(1, mods.shift)
-                .PageUp => e.lines_on(-20, mods.shift)
-                .PageDown => e.lines_on(20, mods.shift)
-                .Enter => e.put(from, to, "\n", false)
-                .Space => e.put(from, to, " ", true)
-                _ => {}
-            }
-        }
-    }
-    ""
-}
-
-priv fn Edit.at_point(e: Edit, line: u64, cells: f32) -> u64 {
-    let all = e.starts()
-    if line >= all.len() { return e.text.len() }
-    e.place(all[line], (std.num.max(cells, 0.0) + 0.5).to_u64() + e.left)
-}
 
 /// The sheet and its parts, in points of the usual size.
 pub const SHEET_HEAD: f32 = 52.0
 pub const SHEET_FOOT: f32 = 60.0
-pub const EDIT_LINE: f32 = 21.0
 pub fn App.sheet_high(s: App) -> f32 { std.num.min(s.pal.u(680.0), s.h * 0.8) }
 pub fn App.sheet_wide(s: App) -> f32 { std.num.min(s.pal.u(760.0), s.w * 0.94) }
-/// The letters of the editor, and the room beside them.
-pub const EDIT_SIZE: f32 = 12.5
+/// The room beside the letters.
 pub const EDIT_PAD: f32 = 22.0
-/// So many of them are in a line. Each is 0.6 of its height wide.
-priv fn App.edit_cells(s: App) -> u64 {
-    std.num.max(
-        (s.sheet_wide() - 2.0 * s.pal.u(EDIT_PAD)) / (s.pal.u(EDIT_SIZE) * 0.6), 10.0,
-    ).to_u64()
-}
-
-/// Scrolls to the cursor.
-priv fn App.show_caret(s: App, mut e: Edit) {
-    let all = e.starts()
-    let at = e.line()
-    e.top = reveal([s.pal.u(EDIT_LINE) for _ in all], at, e.top, s.edit_high())
-    let (cell, room) = (e.cells(all[at], e.caret), s.edit_cells())
-    if cell < e.left { e.left = cell - std.num.min(cell, 8) }
-    if cell > e.left + room { e.left = cell - room + 8 }
-    if cell <= room { e.left = 0 }
-}
-
 pub fn App.edit_high(s: App) -> f32 {
     s.sheet_high() - s.pal.u(SHEET_HEAD + SHEET_FOOT + 24.0) - 4.0
+}
+priv fn App.show_caret(s: App, mut e: Edit) {
+    e.t.show(
+        s.pal.u(EDIT_LINE), s.edit_high(), s.cells_in(s.sheet_wide() - 2.0 * s.pal.u(EDIT_PAD)),
+    )
 }
 
 /// While a file is changed nothing else is done; what was meant for the lists goes to its lines.
@@ -440,13 +217,15 @@ fn App.editing(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
                 if w is .Key { key, mods } && ui.edit_key(key, mods) is .Paste {
                     s.wants_paste = true
                 } else {
-                    let copied = e.write(w)
+                    let was = e.t.changes
+                    let copied = e.t.write(w)
+                    if e.t.changes != was { e.warned = false }
                     if !copied.is_empty() { s.copy = move copied }
                 }
             }
             .Wheel { list, dy } => if list is .Lines {
-                e.top = within(
-                    e.top + dy, e.starts().len().to_f32() * s.pal.u(EDIT_LINE), s.edit_high(),
+                e.t.top = within(
+                    e.t.top + dy, e.t.starts().len().to_f32() * s.pal.u(EDIT_LINE), s.edit_high(),
                 )
                 reveal_it = false
             }
@@ -459,6 +238,7 @@ fn App.editing(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             }
             .Save => if e.unit.own && !e.saving {
                 e.saving = true
+                e.t.still = true
                 e.warned = false
                 e.trouble = ""
                 let text = e.whole()
@@ -505,19 +285,21 @@ fn App.editing(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     false
 }
 
-/// What the clipboard has, for the file that is changed.
+/// What the clipboard has, for the file or the field that is changed.
 pub fn App.pasted(mut s: App, text: str) {
     let now = std.mem.replace(mut s.edit, .None)
     if move now is .Some(e) {
-        e.paste(text)
+        e.t.paste(text)
         s.show_caret(mut e)
         s.edit = .Some(move e)
+        return
     }
+    s.paste_in_form(text)
 }
 
 /// E: the file of the chosen container's unit, to be changed.
 fn App.edit_unit(mut s: App, mut cmds: ui.Cmds<Msg>) {
-    if !(s.page is .Projects) || s.ask is .Some(_) { return }
+    if !(s.page is .Projects) || s.ask is .Some(_) || s.sheet() { return }
     if s.chosen_unit() is .Some(u) {
         s.edit = .Some(Edit.new(s.sites[s.at].key, u))
         cmds.focus(place(EDIT_BOX))
@@ -541,6 +323,7 @@ fn App.saved(mut s: App, i: u64, path: str, t: berth.asks.Told) {
             return
         }
         e.saving = false
+        e.t.still = !e.unit.own
         e.trouble = berth.quadlet.refused(t, e.unit.file)
         if !e.trouble.is_empty() {
             s.edit = .Some(move e)

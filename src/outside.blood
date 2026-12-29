@@ -44,6 +44,7 @@ pub fn pause(s: berth.app.App) -> i64 {
     // Nobody answered at the socket: that is an answer too, and wakes nobody.
     for a in s.asked { if !a.wire.waits() { return 40 } }
     for j in s.jobs { if j.run.rests() { return 40 } }
+    if s.watching is .Some(_) { return 40 }
     if s.watched() && !(s.still && s.world.pace == 0) { return 1000 }
     let calm = s.notice is .None
     for x in s.sites { if !x.doing.is_empty() { calm = false } }
@@ -139,7 +140,10 @@ priv fn send(mut s: berth.app.App) needs { std.sys.Unix, std.sys.Net, std.sys.Fs
             continue
         }
         let wire = berth.http.send(
-            socket, c.how, if c.whole { c.path.clone() } else { "${berth.podman.API}${c.path}" },
+            socket,
+            c.how,
+            if c.whole { c.path.clone() } else { "${berth.podman.API}${c.path}" },
+            c.give,
         )
         let a = berth.call.Asked {
             call: c.clone(), wire: move wire, begun: s.ns, until: s.ns + c.to.patience(), file
@@ -263,6 +267,11 @@ pub fn turn(
             if !asks.begin(a.clone(), s.ns) {
                 s.told(a, berth.asks.unreached("no shell could be started"))
             }
+        }
+        for nth in std.mem.take(mut s.halts) { asks.halt(nth) }
+        while asks.said() is .Some(x) {
+            s.building(x.0, x.1)
+            new = true
         }
         while asks.next(s.ns) is .Some(x) {
             s.told(x.0, x.1)

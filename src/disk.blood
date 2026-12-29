@@ -1,6 +1,9 @@
 /// The pages of the disk: images and volumes, what they take, and which of them can go.
 namespace berth.disk
 
+/// So wide is the place of the button that runs an image.
+const RUN: f32 = 34.0
+
 pub fn page(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
     let .Store { kind } = s.page else { return }
     let p = s.pal
@@ -51,6 +54,7 @@ pub fn page(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
                 if images { name(mut v, "Frees", 100.0, p) }
                 name(mut v, "Made", 130.0, p)
                 if wide { v.spacer("note", berth.view.fixed(p.u(210.0)), berth.view.fixed(0.0)) }
+                if images { v.spacer("run", berth.view.fixed(p.u(RUN)), berth.view.fixed(0.0)) }
             }
             if rows.is_empty() {
                 v.row("none", ui.Box {
@@ -138,7 +142,7 @@ priv fn head(
                 mut v,
                 "about",
                 if images {
-                    "What containers are made from. Layers that images share are counted once."
+                    "What containers are made from. Shared layers count once."
                 } else {
                     "Volumes keep a project's data, databases included, after its containers are gone."
                 },
@@ -149,17 +153,30 @@ priv fn head(
                 p.soft,
             )
         }
+        let wide = s.w / p.k - 40.0 > 1060.0
+        // Less than this, and the words under the title would be cut.
+        let room = s.w / p.k > 1380.0
         if nameless {
             berth.view.button(
-                mut v, "nameless", "", "Choose all without a name", false, "", p, .PickNameless,
+                mut v,
+                "nameless",
+                "",
+                if room { "Choose all without a name" } else { "All without a name" },
+                false,
+                "",
+                p,
+                .PickNameless,
             )
         }
         if images {
-            let wide = s.w / p.k - 40.0 > 1060.0
             let newer = s.sites[s.at].newer.len()
             berth.view.button(
                 mut v, "get", "arrow-down", if wide { "Get an image" } else { "" }, false,
                 if wide { "A" } else { "" }, p, .Get,
+            )
+            berth.view.button(
+                mut v, "build", "hammer", if wide { "Build" } else { "" }, false,
+                if wide { "B" } else { "" }, p, .AskBuild,
             )
             berth.view.button(
                 mut v,
@@ -178,7 +195,7 @@ priv fn head(
                 .Newer,
             )
         }
-        berth.view.search(mut v, 210.0, 34.0, p) { mut v =>
+        berth.view.search(mut v, if room || !images { 210.0 } else { 160.0 }, 34.0, p) { mut v =>
             berth.view.field(
                 mut v, "shelf-box", if images { "Search images" } else { "Search volumes" },
                 s.shelf_query, 13.5, p,
@@ -338,6 +355,25 @@ priv fn row(
                 mut v, "note", note, berth.view.fixed(p.u(210.0)), p, 13.5, berth.theme.REGULAR,
                 if warn { p.warn } else { p.faint },
             )
+        }
+        // Seen where the cursor or the pointer is: twenty of them would be a wall.
+        if images {
+            v.row("run", ui.Box {
+                w: berth.view.fixed(p.u(RUN))
+                h: berth.view.fixed(p.u(28.0))
+                align: .Center
+                justify: .Center
+                style: v.style(ui.Style {
+                    opacity: if at { 1.0 } else { 0.01 }
+                    hover_opacity: .Some(1.0)
+                    inherit_hover: true
+                    radius: 7.0
+                })
+            }) { mut v =>
+                v.on_click(berth.app.Msg.RunAt { i })
+                v.describe_click_label("Run ${r.name}")
+                berth.view.icon(mut v, "sign", "play", 16.0, p.soft, p)
+            }
         }
     }
 }

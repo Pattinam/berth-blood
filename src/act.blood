@@ -385,12 +385,21 @@ priv fn digits(w: str) -> bool {
     !w.is_empty()
 }
 
+/// What stands between two pieces of a text; empty: they are not in it.
+priv fn between(text: str, from: str, to: str) -> str {
+    let .Ok(i) = try text.find(from) else { return "" }
+    let rest = text[i + from.len()..].clone()
+    let .Ok(j) = try rest.find(to) else { return "" }
+    rest[..j].clone()
+}
+
 /// Podman's words, put shorter: without the long ids, and without what is said twice.
 pub fn plainly(said: str) -> str {
     let low = berth.words.small(said)
     if low.contains("address already in use") || low.contains("port is already allocated") {
         let port = ""
-        for w in said.split(" ") {
+        // `127.0.0.1:8080:`, and from pasta `127.0.0.1/8080:`.
+        for w in said.replace("/", ":").split(" ") {
             let parts = w.split(":")
             for i in 1..parts.len() {
                 if digits(parts[i]) && (std.num.parse_u64(parts[i]) ?? 0) > 0 {
@@ -403,6 +412,16 @@ pub fn plainly(said: str) -> str {
         } else {
             "port $port is taken by another program"
         }
+    }
+    if low.contains("permission denied") && low.contains(" port ") {
+        return "ports under 1024 are kept for the system: take a higher one"
+    }
+    if low.contains("name is already in use") { return "another container has that name" }
+    let folder = between(said, "statfs ", ": no such file")
+    if !folder.is_empty() { return "there is no folder $folder" }
+    let program = between(said, "exec: \"", "\"")
+    if !program.is_empty() && low.contains("executable file not found") {
+        return "$program is no program in the image"
     }
     if low.contains("--follow") && low.contains("journald") {
         return "Podman follows a log in the journal only when its events go there too"

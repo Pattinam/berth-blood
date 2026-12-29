@@ -1,0 +1,337 @@
+/// A new container from an image: what was written in the sheet is read here, and Podman is told.
+///
+/// The lines are written as for `podman run`, so that what a page on the internet says can be
+/// pasted:
+/// `127.0.0.1:8080:80`, `shop-data:/data:ro`, `TZ=UTC`.
+namespace berth.run_image
+
+@derive(Eq, Show)
+pub struct Port {
+    /// The address it answers at; empty is every one, for the whole network.
+    pub at: str = ""
+    pub host: u32
+    pub inside: u32
+    pub udp: bool = false
+}
+
+/// Others in the network can reach it.
+pub fn Port.open(p: Port) -> bool {
+    !(p.at.starts_with("127.") || p.at == "::1" || p.at == "localhost")
+}
+
+@derive(Eq, Show)
+pub struct Place {
+    /// A folder of the computer, by its whole path, or the name of a volume.
+    pub from: str
+    pub to: str
+    pub how: Vec<str> = []
+}
+
+pub fn Place.folder(p: Place) -> bool { p.from.starts_with("/") }
+
+/// All that is said of the container to be.
+@derive(Eq)
+pub struct Plan {
+    pub image: str
+    pub name: str
+    pub ports: Vec<Port> = []
+    pub places: Vec<Place> = []
+    pub vars: Vec<(str, str)> = []
+    pub command: Vec<str> = []
+}
+
+/// What an image says of itself.
+@derive(Eq)
+pub struct Wants {
+    /// The port, and whether it is one for UDP.
+    pub ports: Vec<(u32, bool)> = []
+    pub places: Vec<str> = []
+}
+
+// ---- reading what was written -------------------------------------------------------------------
+
+/// The lines that say something, with their places among all.
+pub fn lines(text: str) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    let i: u64 = 0
+    for l in text.split("\n") {
+        let t = l.trim()
+        if !t.is_empty() && !t.starts_with("#") { out.push((i, t.clone())) }
+        i += 1
+    }
+    out
+}
+
+priv fn without(text: str, start: str) -> str {
+    if text.starts_with(start) { text[start.len()..].trim().clone() } else { text.clone() }
+}
+
+/// An address in numbers.
+priv fn address(at: str) -> bool {
+    if at.contains(":") {
+        for b in std.bytes.of_str(at) {
+            if b != ':' && b != '.' && !std.text.is_ascii_hexdigit(b) { return false }
+        }
+        return at.split(":").len() <= 8 && at.len() >= 2
+    }
+    let parts = at.split(".")
+    if parts.len() != 4 { return false }
+    for p in parts { if p.starts_with("+") || (std.num.parse_u32(p) ?? 256) > 255 { return false } }
+    true
+}
+
+priv fn number(of: str) -> u32 {
+    for b in std.bytes.of_str(of) { if !std.text.is_ascii_digit(b) { return 0 } }
+    let n = std.num.parse_u32(of) ?? 0
+    if n > 65535 { 0 } else { n }
+}
+
+pub fn port(line: str) -> Result<Port, str> {
+    let rest = without(line, "-p ").trim().clone()
+    let udp = false
+    if (try rest.rfind("/")) is .Ok(i) {
+        let kind = rest[i + 1..].clone()
+        if kind != "udp" && kind != "tcp" { return .Err("ends with /tcp or /udp, or with neither") }
+        udp = kind == "udp"
+        rest = rest[..i].clone()
+    }
+    let how = "write it as 8080:80"
+    let .Ok(i) = try rest.rfind(":") else { return .Err(how) }
+    let inside = number(rest[i + 1..])
+    let (at, host) = ("", rest[..i].clone())
+    if (try host.rfind(":")) is .Ok(j) {
+        at = host[..j].clone()
+        host = host[j + 1..].clone()
+        at = at.replace("[", "").replace("]", "")
+    }
+    if !at.is_empty() && at != "localhost" && !address(at) { return .Err("$at is no address") }
+    if at == "localhost" { at = "127.0.0.1" }
+    if at == "0.0.0.0" || at == "::" { at = "" }
+    let host = number(host)
+    if host == 0 || inside == 0 { return .Err(how) }
+    .Ok(Port { at: move at, host, inside, udp })
+}
+
+/// `home`: what `~` stands for on the computer where it will run.
+pub fn place(line: str, home: str) -> Result<Place, str> {
+    let parts = without(line, "-v ").trim().splitn(":", 3)
+    if parts.len() < 2 || parts[0].is_empty() || parts[1].is_empty() {
+        return .Err("write it as name:/where/in/it")
+    }
+    let (from, to) = (parts[0].clone(), parts[1].clone())
+    if !to.starts_with("/") { return .Err("$to has to begin with /") }
+    if !home.is_empty() && (from == "~" || from.starts_with("~/")) { from = "$home${from[1..]}" }
+    if from.starts_with(".") || !from.starts_with("/") && from.contains("/") {
+        return .Err("a folder begins with / or ~")
+    }
+    if !from.starts_with("/") && !named(from) { return .Err("$from is no name for a volume") }
+    let how: Vec<str> = []
+    if parts.len() > 2 { for o in parts[2].split(",") { if !o.is_empty() { how.push(o.clone()) } } }
+    .Ok(Place { from: move from, to: move to, how: move how })
+}
+
+/// As in an `.env` file: `export` before it and quotes around the value are left out.
+pub fn var(line: str) -> Result<(str, str), str> {
+    let line = without(without(line, "export "), "-e ")
+    let .Ok(i) = try line.find("=") else { return .Err("write it as NAME=value") }
+    let name = line[..i].trim_end().clone()
+    if name.is_empty() || name.contains(" ") || name.contains("\t") {
+        return .Err("write it as NAME=value")
+    }
+    let value = line[i + 1..].trim().clone()
+    for q in ["\"", "'"] {
+        if value.len() >= 2 && value.starts_with(q) && value.ends_with(q) {
+            return .Ok((name, value[1..value.len() - 1].clone()))
+        }
+    }
+    .Ok((name, value))
+}
+
+/// A name that Podman takes for containers and volumes.
+pub fn named(name: str) -> bool {
+    if name.is_empty() || !std.text.is_ascii_alnum(name.byte(0)) { return false }
+    for b in std.bytes.of_str(name) {
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '.' && b != '-' { return false }
+    }
+    true
+}
+
+/// The words of a command, where one in quotes may have spaces. Nothing is filled in as a shell
+/// would.
+pub fn words(text: str) -> Result<Vec<str>, str> {
+    let out: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    // There is a word, though nothing may be in it.
+    let some = false
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        i += 1
+        if quote != 0 && b == quote {
+            quote = 0
+            continue
+        }
+        if quote == 0 && (b == '"' || b == '\'') {
+            quote = b
+            some = true
+            continue
+        }
+        if quote == 0 && (b == ' ' || b == '\n' || b == '\t' || b == '\r') {
+            if some {
+                out.push(word.view_of_str())
+                word.clear()
+                some = false
+            }
+            continue
+        }
+        some = true
+        if b == '\\' && quote != '\'' {
+            if i < text.len() { word.push_byte(text.byte(i)) }
+            i += 1
+        } else { word.push_byte(b) }
+    }
+    if quote != 0 { return .Err("The command has a quote that does not end") }
+    if some { out.push(word.view_of_str()) }
+    .Ok(out)
+}
+
+priv fn std.bytes.Bytes.view_of_str(b: std.bytes.Bytes) -> str {
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+// ---- what to begin with -------------------------------------------------------------------------
+
+/// What is taken on the computer already.
+pub struct Taken {
+    /// The names of containers.
+    pub names: Vec<str> = []
+    /// Ports, and who has them now.
+    pub ports: Vec<(u32, str)> = []
+    pub volumes: Vec<str> = []
+}
+
+/// A name for the container, after its image.
+pub fn name_for(image: str, taken: Taken) -> str {
+    let last = image.split("@")[0].clone()
+    if (try last.rfind("/")) is .Ok(i) { last = last[i + 1..].clone() }
+    let bare = last.split(":")[0].clone()
+    // One without a name is called by a long number.
+    let base = if berth.words.number(bare) || !named(bare) { "container" } else { bare }
+    let (name, n) = (base.clone(), 1u64)
+    loop {
+        let free = !taken.names.contains(name)
+        for v in taken.volumes { if v.starts_with("$name-") { free = false } }
+        if free { return name }
+        n += 1
+        name = "$base-$n"
+    }
+}
+
+/// The lines for the ports and the volumes that the image speaks of. Ports answer only on that
+/// computer: opening one to the network is for the person to say.
+pub fn begin_with(wants: Wants, name: str, taken: Taken) -> (str, str) {
+    let used = [p.0 for p in taken.ports]
+    let ports: Vec<str> = []
+    for (inside, udp) in wants.ports {
+        // Those under 1024 are kept for the system.
+        let first = if inside < 1024 { 8000 + inside } else { inside }
+        let host = first
+        while host < 65535 && used.contains(host) { host += 1 }
+        used.push(host)
+        ports.push("127.0.0.1:$host:$inside${if udp { "/udp" } else { "" }}")
+    }
+    let places: Vec<str> = []
+    for to in wants.places {
+        let last = "data"
+        for p in to.split("/") { if named(p) { last = p.clone() } }
+        places.push("$name-${if wants.places.len() == 1 { "data" } else { last }}:$to")
+    }
+    (std.text.join(ports, "\n"), std.text.join(places, "\n"))
+}
+
+// ---- Podman -------------------------------------------------------------------------------------
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct RawConfig {
+    exposed_ports: Option<Map<str
+    std.json.Value>> = .None
+    volumes: Option<Map<str
+    std.json.Value>> = .None
+}
+
+@derive(std.Json)
+priv struct RawWants {
+    @std.Json(rename: "Config")
+    config: Option<RawConfig> = .None
+}
+
+/// From what Podman says of the image.
+pub fn wants(json: [u8]) -> Option<Wants> {
+    let raw = try { std.json.decode_bytes<RawWants>(json)? } catch { _ => return .None }
+    let out = Wants {}
+    let .Some(c) = raw.config else { return .Some(out) }
+    if c.exposed_ports is .Some(all) {
+        for p in all.keys() {
+            let parts = p.split("/")
+            let n = number(parts[0])
+            if n > 0 { out.ports.push((n, parts.len() > 1 && parts[1] == "udp")) }
+        }
+    }
+    if c.volumes is .Some(all) { for p in all.keys() { out.places.push(p.clone()) } }
+    out.ports.sort_by {
+        (a: (u32, bool), b: (u32, bool)) -> std.Ordering => (
+            a.0 * 2 + if a.1 { 1 } else { 0 }
+        ).cmp(b.0 * 2 + if b.1 { 1 } else { 0 })
+    }
+    out.places.sort_by { (a: str, b: str) -> std.Ordering => a.cmp(b) }
+    .Some(out)
+}
+
+priv fn quoted(text: str) -> str { std.json.encode(text) }
+priv fn list(all: Vec<str>) -> str { "[${std.text.join([quoted(x) for x in all], ",")}]" }
+
+/// What Podman reads to make it.
+pub fn spec(p: Plan) -> str {
+    let ports = [
+        "{\"host_ip\":${quoted(x.at)},\"host_port\":${x.host},\"container_port\":${x.inside},\"protocol\":\"${if x.udp { "udp" } else { "tcp" }}\"}"
+        for x in p.ports
+    ]
+    let folders: Vec<str> = []
+    let volumes: Vec<str> = []
+    for x in p.places {
+        if x.folder() {
+            let how: Vec<str> = ["rbind"]
+            for h in x.how { how.push(h.clone()) }
+            folders.push(
+                "{\"Type\":\"bind\",\"Source\":${quoted(x.from)},\"Destination\":${quoted(x.to)},\"Options\":${list(how)}}"
+            )
+        } else {
+            volumes.push(
+                "{\"Name\":${quoted(x.from)},\"Dest\":${quoted(x.to)},\"Options\":${list(x.how)}}"
+            )
+        }
+    }
+    let vars: Vec<str> = []
+    for i in 0..p.vars.len() {
+        // The last of two with one name counts, as it does for `podman run`.
+        let again = false
+        for j in i + 1..p.vars.len() { if p.vars[j].0 == p.vars[i].0 { again = true } }
+        if !again { vars.push("${quoted(p.vars[i].0)}:${quoted(p.vars[i].1)}") }
+    }
+    let command = if p.command.is_empty() { "" } else { ",\"command\":${list(p.command)}" }
+    "{\"image\":${quoted(p.image)},\"name\":${quoted(p.name)},\"env\":{${std.text.join(vars, ",")}},\"portmappings\":[${std.text.join(ports, ",")}],\"mounts\":[${std.text.join(folders, ",")}],\"volumes\":[${std.text.join(volumes, ",")}]$command}"
+}
+
+@derive(std.Json)
+priv struct RawMade {
+    @std.Json(rename: "Id")
+    id: str = ""
+}
+
+/// The id of what was made; empty: Podman did not say.
+pub fn made(json: [u8]) -> str {
+    let raw = try { std.json.decode_bytes<RawMade>(json)? } catch { _ => return "" }
+    raw.id
+}

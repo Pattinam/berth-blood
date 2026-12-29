@@ -1,0 +1,229 @@
+/// An image from a Containerfile: finding the files of a computer, and `podman build` with what it
+/// says.
+///
+/// It does not go through Podman's socket like the rest: a build that is stopped there lets the
+/// command it was at go on behind it. On another computer it runs there, by SSH, where the files
+/// are.
+namespace berth.build_image
+
+/// A file by which an image can be built.
+@derive(Eq)
+pub struct Recipe { pub path: str }
+
+pub fn Recipe.folder(r: Recipe) -> str {
+    let .Ok(i) = try r.path.rfind("/") else { return "" }
+    if i == 0 { "/" } else { r.path[..i].clone() }
+}
+
+pub fn Recipe.file(r: Recipe) -> str {
+    let .Ok(i) = try r.path.rfind("/") else { return r.path.clone() }
+    r.path[i + 1..].clone()
+}
+
+/// `web:latest` for `web.Containerfile` and `Dockerfile.web`, and otherwise after its folder.
+pub fn Recipe.image(r: Recipe) -> str {
+    let file = r.file()
+    let name = ""
+    for end in [".Containerfile", ".Dockerfile", ".containerfile", ".dockerfile"] {
+        if name.is_empty() && file.ends_with(end) { name = file[..file.len() - end.len()].clone() }
+    }
+    for start in ["Containerfile.", "Dockerfile."] {
+        if name.is_empty() && file.starts_with(start) { name = file[start.len()..].clone() }
+    }
+    // A folder that is there for such files alone says nothing.
+    if name.is_empty() {
+        for f in r.folder().split("/") {
+            if !f.is_empty() && f != "docker" && f != "containers" && f != "deploy"
+                && f != "build" {
+                name = f.clone()
+            }
+        }
+    }
+    let parts: Vec<str> = []
+    let part = ""
+    for b in std.bytes.of_str(name.lower()) {
+        if std.text.is_ascii_alnum(b) { part.push_byte(b) } else if !part.is_empty() {
+            parts.push(part.clone())
+            part = ""
+        }
+    }
+    if !part.is_empty() { parts.push(part) }
+    "${if parts.is_empty() { "image" } else { std.text.join(parts, "-") }}:latest"
+}
+
+/// Looks through the home and the folders of the projects, not where only programs put things.
+pub const FIND: str = r#"
+one() {
+    find "$@" '(' -name '.?*' -o -name node_modules -o -name target -o -name vendor -o -name venv -o -name site-packages ')' -prune -o -type f '(' -name Containerfile -o -name Dockerfile -o -name 'Containerfile.*' -o -name 'Dockerfile.*' -o -name '*.Containerfile' -o -name '*.Dockerfile' -o -name '*.containerfile' -o -name '*.dockerfile' ')' -print 2>/dev/null
+}
+{
+    one "$HOME" -maxdepth 6
+    for d in "$@"; do [ ! -d "$d" ] || one "$d" -maxdepth 4; done
+} | head -n 2000 | sort -u
+"#;
+
+/// The recipes in what `FIND` said.
+pub fn recipes(said: str) -> Vec<Recipe> {
+    let out: Vec<Recipe> = []
+    for l in said.lines() {
+        if !l.starts_with("/") { continue }
+        let not_one = false
+        for end in [".dockerignore", ".containerignore", ".md", ".txt", ".orig", ".bak"] {
+            if l.ends_with(end) { not_one = true }
+        }
+        if !not_one { out.push(Recipe { path: l.clone() }) }
+    }
+    out
+}
+
+/// What is asked for.
+@derive(Eq)
+pub struct Plan { pub file: str, pub folder: str, pub image: str }
+
+priv fn small(b: u8) -> bool { std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) }
+
+/// The full name of an image that is built: one without a registry is of this computer. Empty: it
+/// is no name.
+pub fn full(name: str) -> str {
+    let (path, tag) = (name.trim().clone(), "latest")
+    if (try path.rfind(":")) is .Ok(i) && !path[i + 1..].contains("/") {
+        tag = path[i + 1..].clone()
+        path = path[..i].clone()
+    }
+    if tag.is_empty() || !std.text.is_ascii_alnum(tag.byte(0)) && tag.byte(0) != '_' { return "" }
+    for b in std.bytes.of_str(tag) {
+        if !std.text.is_ascii_alnum(b) && b != '.' && b != '_' && b != '-' { return "" }
+    }
+    let first = path.split("/")[0].clone()
+    let registry = path.contains("/")
+        && (first.contains(".") || first.contains(":") || first == "localhost")
+    let rest = if registry { path[first.len() + 1..].clone() } else { path.clone() }
+    for p in rest.split("/") {
+        if p.is_empty() || !small(p.byte(0)) || !small(p.byte(p.len() - 1)) { return "" }
+        for b in std.bytes.of_str(p) {
+            if !small(b) && b != '.' && b != '_' && b != '-' { return "" }
+        }
+    }
+    if registry { "$path:$tag" } else { "localhost/$path:$tag" }
+}
+
+/// How far a build is, by a line of what it says: the stage, how many there are, the step, and of
+/// how many.
+@derive(Copy, Eq, Show)
+pub struct Far { pub stage: u64, pub stages: u64, pub step: u64, pub steps: u64 }
+
+/// 0 to 1. Steps are counted by the stage, and how many the others have is not said.
+pub fn Far.part(f: Far) -> f32 {
+    let step = (std.num.max(f.step, 1) - 1).to_f32() / std.num.max(f.steps, 1).to_f32()
+    ((std.num.max(f.stage, 1) - 1).to_f32() + step) / std.num.max(f.stages, 1).to_f32()
+}
+
+priv fn two(of: str) -> Option<(u64, u64)> {
+    let .Ok(i) = try of.find("/") else { return .None }
+    let a: Option<u64> = try std.num.parse_u64(of[..i])
+    let b: Option<u64> = try std.num.parse_u64(of[i + 1..])
+    .Some((a?, b?))
+}
+
+/// `[1/2] STEP 3/8: RUN make`, or without the stage.
+pub fn far(line: str) -> Option<Far> {
+    let (stage, rest) = ((1u64, 1u64), line.clone())
+    if line.starts_with("[") {
+        let .Ok(i) = try line.find("] ") else { return .None }
+        stage = two(line[1..i])?
+        rest = line[i + 2..].clone()
+    }
+    if !rest.starts_with("STEP ") { return .None }
+    let .Ok(i) = try rest.find(":") else { return .None }
+    let step = two(rest[5..i])?
+    .Some(Far { stage: stage.0, stages: stage.1, step: step.0, steps: step.1 })
+}
+
+/// Why it failed, in few words, from all that it said.
+pub fn why(said: Vec<str>) -> str {
+    let (error, last) = ("", "")
+    for l in said {
+        if l.starts_with("Error: ") { error = l[7..].clone() }
+        if !l.trim().is_empty() { last = l.clone() }
+    }
+    if error.is_empty() { return if last.is_empty() { "it said nothing" } else { last } }
+    // `building at STEP "RUN make": while running runtime: exit status 2`
+    let lead = "building at STEP \""
+    if (try error.find(lead)) is .Ok(i) {
+        let rest = error[i + lead.len()..].clone()
+        if (try rest.find("\": ")) is .Ok(j) {
+            let step = rest[..j].clone()
+            let why = rest[j + 3..].clone()
+            let end = "exit status "
+            if (try why.rfind(end)) is .Ok(k) {
+                return "$step ended with error ${why[k + end.len()..]}"
+            }
+            return "$step: ${berth.act.plainly(why)}"
+        }
+    }
+    if error.contains("no such file or directory") && error.contains("ontainerfile") {
+        return "the file is not there any more"
+    }
+    berth.act.plainly(error)
+}
+
+/// The first line of the script's input, or its end, stops the build.
+pub const BUILD: str = r#"
+exec 3<&0
+file=$1 folder=$2
+shift 2
+# Of a folder it is the file with the usual name.
+case $file in
+    */) if [ ! -e "${file}Containerfile" ] && [ -e "${file}Dockerfile" ]; then file=${file}Dockerfile
+        else file=${file}Containerfile; fi ;;
+esac
+below() { for p in $(cat /proc/"$1"/task/*/children); do echo "$p"; below "$p"; done; }
+# If Podman ends first, what it runs in the container goes on. So the helper that watches over that is told
+# first, and it ends it; then Podman says that the step failed, and clears up by itself.
+stop() {
+    all=$(below "$build")
+    for p in $all; do
+        case $(tr '\0' ' ' < /proc/"$p"/cmdline) in
+            buildah-*) kill "$p"; for _ in 1 2 3 4 5 6 7 8 9 10; do sleep 0.2; kill -0 "$build" || break; done ;;
+        esac
+    done
+    kill "$build"
+    sleep 0.2
+    for p in $all; do [ ! -e /proc/"$p" ] || kill -9 "$p" || "$1" unshare kill -9 "$p"; done
+}
+"$@" -f "$file" -- "$folder" 2>&1 3<&- < /dev/null &
+build=$!
+{ read -r _ <&3; trap '' TERM; stop "$1"; } > /dev/null 2>&1 &
+ear=$!
+wait "$build"
+end=$?
+# If it is stopping the build, it is let finish.
+kill "$ear" 2> /dev/null
+wait "$ear" 2> /dev/null
+exit "$end"
+"#;
+
+/// The command for Podman on this computer. `tools/desktop.sh` puts another in its place, which has
+/// storage of its own.
+pub fn podman() -> Vec<str> needs { std.sys.Env } {
+    let words = (std.sys.Env.var("BERTH_PODMAN") ?? "").split_whitespace()
+    if words.is_empty() { ["podman"] } else { words }
+}
+
+/// What `BUILD` is given.
+pub fn args(p: Plan, podman: Vec<str>) -> Vec<str> {
+    let out = [p.file.clone(), p.folder.clone()]
+    for w in podman { out.push(w.clone()) }
+    for w in ["build", "-t", p.image.clone()] { out.push(w.clone()) }
+    out
+}
+
+/// What a line looks like in the end: without colours, and only the last of what was written over
+/// itself.
+pub fn clean(line: [u8]) -> str {
+    let end = line.len()
+    while end > 0 && line[end - 1] == '\r' { end -= 1 }
+    let from = end
+    while from > 0 && line[from - 1] != '\r' { from -= 1 }
+    berth.podman.plain(line[from..end])
+}

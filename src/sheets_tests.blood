@@ -1,0 +1,234 @@
+/// The sheets to run and to build an image: keys are pressed, the mouse is clicked.
+namespace berth.sheets_tests
+
+priv fn says(d: berth.app_tests.Desk) -> str {
+    if d.s.notice is .Some(n) { n.text.clone() } else { "" }
+}
+priv fn offer(d: berth.app_tests.Desk) -> str {
+    if d.s.notice is .Some(n) { n.offer.clone() } else { "" }
+}
+priv fn field(d: berth.app_tests.Desk, i: u64) -> str {
+    if d.s.run is .Some(r) {
+        r.form.fields[i].text.clone()
+    } else if d.s.build is .Some(b) {
+        b.form.fields[i].text.clone()
+    } else {
+        "none"
+    }
+}
+priv fn trouble(d: berth.app_tests.Desk) -> str {
+    if d.s.run is .Some(r) {
+        r.trouble.clone()
+    } else if d.s.build is .Some(b) {
+        b.trouble.clone()
+    } else {
+        "none"
+    }
+}
+
+/// To the row of this image on its page.
+priv fn to_image(mut d: berth.app_tests.Desk, name: str) {
+    d.press("2")
+    let rows = d.s.shelf()
+    for i in 0..rows.len() { if rows[i].name == name { d.s.shelf_at = i } }
+    d.look()
+}
+
+test "a container is run from an image" {
+    let d = berth.app_tests.Desk.new()
+    to_image(mut d, "mongo:9.0")
+    d.press("r")
+    // It begins with what the image wants and what is free: the bakery has 27017.
+    assert field(d, 0) == "mongo" && field(d, 1) == "127.0.0.1:27018:27017"
+        && field(d, 2) == "mongo-configdb:/data/configdb\nmongo-db:/data/db"
+    // Letters go into the field and are no keys.
+    d.type("-j2")
+    d.press("tab ctrl-a")
+    d.type("8000:80")
+    let .Some(r) = d.s.run else { assert false; return }
+    assert r.form.at == 1 && d.s.run_notes(r)[1][0] == berth.app.Note {
+        text: "bakery-web-1 has 8000 now", mind: true
+    }
+    d.press("ctrl-enter")
+    assert trouble(d) == "port 8000 is taken by another program" && field(d, 0) == "mongo-j2"
+    d.press("backspace ctrl-a")
+    d.type("nonsense")
+    assert trouble(d) == ""
+    d.press("ctrl-enter")
+    assert trouble(d) == "Line 1 of the ports: write it as 8080:80"
+    d.press("ctrl-a")
+    d.type("8090:80")
+    d.press("shift-tab end")
+    d.type("x")
+    d.press("ctrl-enter")
+    assert d.s.run is .None && says(d) == "mongo-j2x runs" && offer(d) == "Open localhost:8090"
+    assert d.s.drawer && d.s.chosen() is .Some(c) && c.name == "mongo-j2x" && c.up()
+    // The keys belong to the list again.
+    d.press("s")
+    assert d.s.chosen() is .Some(c) && !c.up()
+}
+
+test "what was written is thrown away only at the second escape" {
+    let d = berth.app_tests.Desk.new()
+    to_image(mut d, "node:22")
+    d.press("r esc")
+    assert d.s.run is .None
+    d.press("r")
+    d.type("x")
+    d.press("esc")
+    assert trouble(d).starts_with("Nothing runs yet") && d.s.run is .Some(_)
+    // Whoever goes on writing is asked again.
+    d.type("y")
+    d.press("esc")
+    assert d.s.run is .Some(_)
+    d.press("esc")
+    assert d.s.run is .None
+    // It is offered in the finder too, and there for every image.
+    d.press("ctrl-p")
+    d.type("run node")
+    assert d.s.items[0].name == "Run node:22"
+    d.press("enter")
+    assert d.s.run is .Some(_)
+}
+
+test "a field is found by the pointer, and grows" {
+    let d = berth.app_tests.Desk.new()
+    to_image(mut d, "node:22")
+    d.press("r")
+    let wide = d.s.form_wide()
+    let .Some(r) = d.s.run else { assert false; return }
+    let rows = d.s.form_rows(r.form)
+    let high = d.s.form_high(r.form) + d.s.pal.u(berth.app.FORM_HEAD + berth.app.FORM_FOOT) + 2.0
+    let top = (820.0 - high) / 2.0 + d.s.pal.u(berth.app.FORM_HEAD) + 1.0
+    d.click((1280.0 - wide) / 2.0 + 200.0, top + rows[0] + rows[1] + rows[2] + 18.0)
+    assert d.s.run is .Some(r) && r.form.at == 3
+    d.type("A=1")
+    for i in 0..9u64 {
+        d.press("enter")
+        d.type("B$i=x")
+    }
+    let .Some(r) = d.s.run else { assert false; return }
+    assert r.form.fields[3].rows() == berth.app.MOST && r.form.fields[3].top > 0.0
+    assert berth.app.beside(r.form.fields[3], d.s.run_notes(r)[3])[0].text == "10 lines"
+    d.press("enter")
+    d.type("wrong")
+    let .Some(r) = d.s.run else { assert false; return }
+    assert berth.app.beside(
+        r.form.fields[3], d.s.run_notes(r)[3],
+    )[0].text == "line 11: write it as NAME=value"
+    // A pasted file has its lines; a pasted name is one.
+    d.press("shift-tab shift-tab shift-tab ctrl-a ctrl-v")
+    assert d.s.wants_paste
+    d.s.pasted("two\nlines\n")
+    assert field(d, 0) == "two lines"
+}
+
+test "an image is built, and run" {
+    let d = berth.app_tests.Desk.new()
+    d.press("b")
+    assert d.s.finder && d.s.items.len() == 4 && d.s.items[0].name == "Build bakery"
+        && d.s.items[0].more == "~/src/bakery/Containerfile"
+    d.type("~/src/kiln")
+    assert d.s.items.len() == 1 && d.s.items[0].name == "Build kiln"
+        && d.s.items[0].more == "~/src/kiln/"
+    d.press("enter")
+    assert field(d, 0) == "kiln:latest" && field(d, 1) == "~/src/kiln"
+    d.type(" B")
+    d.press("ctrl-enter")
+    assert trouble(d).starts_with("An image is called like bakery")
+    d.press("ctrl-a")
+    d.type("kiln:2")
+    assert trouble(d) == ""
+    d.press("ctrl-enter")
+    assert d.s.build is .None && says(d) == "Built kiln:2" && offer(d) == "Run it"
+    d.press("u")
+    assert d.s.run is .Some(r) && r.image == "localhost/kiln:2" && field(d, 0) == "kiln"
+    d.press("ctrl-enter")
+    assert d.s.chosen() is .Some(c) && c.image == "localhost/kiln:2"
+}
+
+test "a project that runs an older build is told of" {
+    let d = berth.app_tests.Desk.new()
+    d.press("b enter")
+    let .Some(b) = d.s.build else { assert false; return }
+    assert d.s.build_notes(b)[0][0].text == ""
+        || d.s.build_notes(b)[0][0].text == "the one that is there loses this name"
+    d.press("ctrl-enter")
+    assert says(d) == "Built bakery:latest" && offer(d) == "Make bakery anew"
+}
+
+test "a build goes on without its sheet, and is stopped" {
+    let d = berth.app_tests.Desk.new()
+    d.s.world.pace = 1000
+    d.press("b enter ctrl-enter")
+    assert d.s.build is .Some(b) && b.going
+    d.press("esc")
+    assert d.s.building_apart()
+    let had: u64 = if d.s.build is .Some(b) { b.lines.len() } else { 0 }
+    d.s.ns += 7_000_000_000
+    d.press("j")
+    assert d.s.building_apart() && d.s.build is .Some(b) && b.lines.len() > had
+    // There is one at a time: the other is shown instead.
+    d.press("ctrl-p")
+    d.type("show the build")
+    d.press("enter")
+    assert !d.s.building_apart() && d.s.build is .Some(b) && b.open
+    d.send(.StopBuild)
+    assert trouble(d) == "It was stopped" && d.s.build is .Some(b) && !b.going
+    d.press("ctrl-enter esc")
+    assert d.s.building_apart()
+    d.send(.StopBuild)
+    assert d.s.build is .None && says(d) == "bakery:latest is not built: it was stopped"
+}
+
+test "one that fails tells why, and shows what it said" {
+    let d = berth.app_tests.Desk.new()
+    d.s.world.pace = 1000
+    d.press("b enter ctrl-enter esc")
+    let nth: u64 = if d.s.build is .Some(b) { b.nth } else { 0 }
+    d.s.building(nth, [
+        "Error: building at STEP \"RUN make\": while running runtime: exit status 2"
+    ])
+    d.s.build_told(nth, berth.asks.Told { code: 1 })
+    assert says(d) == "bakery:latest could not be built" && offer(d) == "Show what it said"
+    d.look()
+    d.press("u")
+    assert trouble(d) == "RUN make ended with error 2" && d.s.build is .Some(b) && b.open
+        && !b.going
+}
+
+test "an image that was fetched by its name is offered to be run" {
+    let d = berth.app_tests.Desk.new()
+    d.press("a")
+    d.type("caddy:2")
+    d.press("enter")
+    // The bakery runs an older one of another image: that is not told now.
+    assert says(d) == "Fetched caddy:2" && offer(d) == "Run it"
+    d.press("u")
+    assert d.s.run is .Some(r) && field(d, 1) == "127.0.0.1:8080:80" && r.form.at == 0
+}
+
+test "both sheets can be drawn at every size" {
+    for size in [
+        (940.0f32, 600.0f32), (1280.0, 820.0), (2200.0, 1300.0)
+    ] { for text in [80u64, 100, 150] {
+        let d = berth.app_tests.Desk.new()
+        d.send(.Set { to: .Text { n: text } })
+        d.send(.Size { w: size.0, h: size.1, focused: true })
+        to_image(mut d, "mongo:9.0")
+        d.press("r")
+        for _ in 0..5u64 {
+            d.press("tab")
+            // The field that is written in is in view.
+            let .Some(r) = d.s.run else { assert false; return }
+            let rows = d.s.form_rows(r.form)
+            let y: f32 = 0.0
+            for i in 0..r.form.at { y += rows[i] }
+            assert y >= r.form.top - 1.0
+        }
+        d.press("esc")
+        d.s.world.pace = 1000
+        d.press("b enter ctrl-enter esc")
+        assert d.s.building_apart()
+    } }
+}

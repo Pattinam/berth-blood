@@ -133,6 +133,9 @@ pub struct World {
     /// Unit files that were changed.
     priv written: Vec<(str, str)> = []
     priv anew: Vec<str> = []
+    /// Containers that were run from an image, and images that were built, each with its computer.
+    priv made: Vec<(str, berth.podman.Container)> = []
+    priv built: Vec<(str, str, u64)> = []
     /// Questions, and when they get their answers.
     priv due: Vec<(u64, berth.call.Call)> = []
     /// Milliseconds that starting something takes; none in tests.
@@ -253,6 +256,14 @@ pub fn listing(key: str, world: World, now: i64) -> berth.feed.News {
             })
         }
     }
+    for x in world.made { if x.0 == key && !world.gone.contains(x.1.id) {
+        let c = x.1.clone()
+        let (state, since) = world.state(c.id, true, now)
+        c.state = state
+        c.started = since
+        c.ended = if state is .Stopped { since } else { 0 }
+        all.push(c)
+    } }
     .Listing {
         all: move all, empty: if key.is_empty() { ["greenhouse", "tide-table"] } else { [] }
     }
@@ -369,7 +380,7 @@ pub fn serve(mut s: berth.app.App) -> bool {
         }
         s.world.due.push((now + long * s.world.pace * 10_000, c.clone()))
     }
-    let new = false
+    let new = builds(mut s)
     let k: u64 = 0
     while k < s.world.due.len() {
         if s.world.due[k].0 > now {
@@ -404,6 +415,104 @@ pub fn settle(mut s: berth.app.App) {
     }
 }
 
+/// The files to build from.
+pub fn recipes(key: str) -> Vec<berth.build_image.Recipe> {
+    let all: Vec<str> = if key.is_empty() {
+        [
+            "src/bakery/Containerfile", "src/bakery/docs.Containerfile",
+            "src/greenhouse/Dockerfile", "src/observatory/camera/Containerfile"
+        ]
+    } else {
+        ["library/Containerfile"]
+    }
+    [berth.build_image.Recipe { path: "/home/you/$p" } for p in all]
+}
+
+/// What a build says.
+pub const BUILDS: [str; 16] = [
+    "[1/2] STEP 1/4: FROM docker.io/library/node:22 AS build", "[1/2] STEP 2/4: WORKDIR /src",
+    "--> Using cache 3f0a2c6d91be", "[1/2] STEP 3/4: COPY . .",
+    "[1/2] STEP 4/4: RUN npm ci && npm run build", "added 214 packages in 6s",
+    "vite v8.1.0 building for production...", "transforming (611) src/ovens/timer.ts",
+    "dist/index.html                 1.42 kB", "dist/assets/bakery.js         182.06 kB",
+    "built in 2.31s", "[2/2] STEP 1/3: FROM docker.io/library/nginx:1.29",
+    "[2/2] STEP 2/3: COPY --from=build /src/dist /usr/share/nginx/html",
+    "[2/2] STEP 3/3: EXPOSE 8000", "[2/2] COMMIT", "Successfully tagged",
+]
+
+/// Says the next lines of a build that is due, and at last that it is done. Whether it said any.
+priv fn builds(mut s: berth.app.App) -> bool {
+    let .Some(b) = s.build else { return false }
+    if !b.going { return false }
+    let (nth, key, image, had) = (b.nth, b.key.clone(), b.image(), b.lines.len())
+    for x in s.world.built { if x.2 == nth { return false } }
+    let due = if s.world.pace == 0 { 17 } else { (s.ns - b.begun) / (230 * s.world.pace * 10_000) }
+    let to = std.num.min(due, BUILDS.len())
+    if to > had { s.building(nth, [BUILDS[i].clone() for i in had..to]) }
+    if due > BUILDS.len() {
+        s.world.built.push((key, image, nth))
+        s.build_told(nth, berth.asks.Told { code: 0 })
+        return true
+    }
+    to > had
+}
+
+/// What an image says that a container of it wants.
+priv fn wants_json(image: str) -> str {
+    let (ports, places) = if image.contains("postgres") {
+        ("\"5432/tcp\":{}", "\"/var/lib/postgresql/data\":{}")
+    } else if image.contains("mongo") {
+        ("\"27017/tcp\":{}", "\"/data/configdb\":{},\"/data/db\":{}")
+    } else if image.contains("nginx") || image.contains("caddy") {
+        ("\"80/tcp\":{}", "")
+    } else if image.starts_with("localhost/bakery") {
+        ("\"8000/tcp\":{}", "")
+    } else {
+        ("", "")
+    }
+    "{\"Config\":{\"ExposedPorts\":{$ports},\"Volumes\":{$places}}}"
+}
+
+/// Makes the container that the sheet describes.
+priv fn make(mut s: berth.app.App, i: u64) -> berth.call.Answer {
+    let .Some(p) = s.run_plan() else { return berth.call.refused("no such sheet") }
+    let name = if p.name.is_empty() { "kind_baker" } else { p.name.clone() }
+    for q in s.sites[i].projects { for c in q.boxes {
+        if c.name == name { return berth.call.refused("the container name is already in use") }
+        if c.up() {
+            for a in c.ports {
+                for b in p.ports {
+                    if a.host == b.host {
+                        return berth.call.refused(
+                            "rootlessport listen tcp 127.0.0.1:${a.host}: bind: address already in use"
+                        )
+                    }
+                }
+            }
+        }
+    } }
+    let id = "new/$name"
+    s.world.gone.retain { x => x != id }
+    s.world.states.retain { x => x.0 != id }
+    s.world.made.retain { x => x.1.id != id }
+    s.world.made.push((s.sites[i].key.clone(), berth.podman.Container {
+        id: id.clone(), name: move name, image: p.image.clone(),
+        image_id: s.sites[i].newest.get(p.image) ?? image_id(p.image)
+        ports: [berth.podman.Port {
+            host: x.host, inside: x.inside, tcp: !x.udp, open: x.open()
+        } for x in p.ports]
+    }))
+    good("{\"Id\":\"$id\"}")
+}
+
+/// Sets the new container going, once berth asks for it.
+priv fn begin(mut s: berth.app.App, i: u64, id: str) -> berth.call.Answer {
+    s.world.states.push((id.clone(), .Running, s.now))
+    let news = listing(s.sites[i].key, s.world, s.now)
+    let _ = s.hear(i, news)
+    good("")
+}
+
 priv fn good(text: str) -> berth.call.Answer {
     berth.call.Answer { good: true, body: std.bytes.of_str(text)[..].to_vec() }
 }
@@ -435,6 +544,11 @@ priv fn answer(mut s: berth.app.App, c: berth.call.Call) -> berth.call.Answer {
         }
         return good("")
     }
+    if c.to is .Wants { nth } {
+        return good(if s.run is .Some(r) && r.nth == nth { wants_json(r.image) } else { "{}" })
+    }
+    if c.to is .Make { .. } { return make(mut s, i) }
+    if c.to is .Begin { id, .. } { return begin(mut s, i, id) }
     if c.path == "/volumes/json" { return good(volumes_json(c.key, s.world, s.now)) }
     if c.path == "/system/df" { return good(disk_json(c.key, s.world, s.now)) }
     if c.to is .Drop {
@@ -495,7 +609,9 @@ priv fn details_json(c: berth.podman.Container) -> str {
         env.push("LOG_LEVEL=info")
         env.push("SESSION_SECRET=only-for-the-demo")
     }
-    let volume = if postgres {
+    let volume = if project == "new" {
+        ""
+    } else if postgres {
         "${project}_pgdata"
     } else if c.image.contains("mongo") {
         "${project}_mongo"
@@ -560,6 +676,11 @@ priv fn there(w: World, x: (str, str, u64, i64, bool)) -> bool {
     !w.gone.contains(if x.0.is_empty() { image_id("${x.2}") } else { x.0.clone() })
 }
 
+priv fn World.rebuilt(w: World, key: str, name: str) -> bool {
+    for x in w.built { if x.0 == key && x.1 == name { return true } }
+    false
+}
+
 /// Of these the demo's registry has a newer one.
 priv fn has_newer(name: str) -> bool {
     name.contains("mongo") || name.contains("postgres:18-alpine") || name.contains("nginx:1.29")
@@ -582,9 +703,22 @@ priv fn images_json(key: str, w: World, now: i64) -> str {
         if !x.4 || !there(w, x) { continue }
         if !out.is_empty() { out.push(",") }
         let id = image_id(if x.0.is_empty() { "${x.2}" } else { x.0.clone() })
-        let tags = if x.0.is_empty() || w.got.contains(x.0) { "null" } else { "[${quoted(x.0)}]" }
+        let tags = if x.0.is_empty() || w.got.contains(x.0) || w.rebuilt(key, x.0) {
+            "null"
+        } else {
+            "[${quoted(x.0)}]"
+        }
         out.push(
             "{\"Id\":\"$id\",\"RepoTags\":$tags,\"RepoDigests\":[\"x@sha256:$id\"],\"Size\":${x.2 * 1048576},\"Created\":${now - x.3 * 86400}}"
+        )
+    }
+    for x in w.built {
+        if x.0 != key { continue }
+        if !out.is_empty() { out.push(",") }
+        let last = true
+        for y in w.built { if y.0 == key && y.1 == x.1 && y.2 > x.2 { last = false } }
+        out.push(
+            "{\"Id\":\"${image_id("${x.1}, build ${x.2}")}\",\"RepoTags\":${if last { "[${quoted(x.1)}]" } else { "null" }},\"Size\":${205u64 * 1048576},\"Created\":$now}"
         )
     }
     for name in w.got {
@@ -630,6 +764,14 @@ priv fn disk_json(key: str, w: World, _now: i64) -> str {
             if !volumes.is_empty() { volumes.push(",") }
             volumes.push("{\"VolumeName\":\"${x.0}\",\"Size\":${x.2 * 1048576}}")
         }
+    }
+    for x in w.built {
+        if x.0 != key { continue }
+        if !images.is_empty() { images.push(",") }
+        images.push(
+            "{\"ImageID\":\"${image_id("${x.1}, build ${x.2}")}\",\"UniqueSize\":${68u64 * 1048576}}"
+        )
+        sum += 68 * 1048576
     }
     for name in w.got {
         if !images.is_empty() { images.push(",") }

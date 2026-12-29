@@ -2,13 +2,19 @@
 namespace berth.opened
 
 priv fn figure(mut v: ui.View<berth.app.Msg>, name: str, value: str, p: berth.theme.Palette) {
-    let parts = (if value.is_empty() { "–" } else { value.clone() }).split(" ")
+    // "under 1 MB" too: the last word is the unit.
+    let n = if value.is_empty() { "–" } else { value.clone() }
+    let unit = ""
+    if std.bytes.rfind_byte(std.bytes.of_str(value), 32u8) is .Some(i) {
+        n = value[..i].clone()
+        unit = value[i + 1..].clone()
+    }
     v.col(name, ui.Box { w: .Hug }) { mut v =>
         berth.view.say(mut v, "name", name, p, 12.5, berth.theme.REGULAR, p.faint)
         v.row("value", ui.Box { w: .Hug, align: .Baseline, gap: p.u(4.0) }) { mut v =>
-            berth.view.say(mut v, "n", parts[0], p, 27.0, berth.theme.CLOSE, p.ink)
-            if parts.len() > 1 {
-                berth.view.say(mut v, "unit", parts[1], p, 13.5, berth.theme.MEDIUM, p.soft)
+            berth.view.say(mut v, "n", n, p, 27.0, berth.theme.CLOSE, p.ink)
+            if !unit.is_empty() {
+                berth.view.say(mut v, "unit", unit, p, 13.5, berth.theme.MEDIUM, p.soft)
             }
         }
     }

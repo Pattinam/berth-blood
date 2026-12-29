@@ -1,0 +1,57 @@
+/// What Containerfiles are called, and what a build says.
+namespace berth.build_image_tests
+
+
+priv fn image(path: str) -> str { berth.build_image.Recipe { path: path.clone() }.image() }
+
+test "an image is named after its file or folder" {
+    assert image("/home/you/src/Bakery Shop/Containerfile") == "bakery-shop:latest"
+    assert image("/src/bakery/docker/Dockerfile") == "bakery:latest"
+    assert image("/src/bakery/web.Containerfile") == "web:latest"
+    assert image("/src/bakery/Dockerfile.web_api") == "web-api:latest"
+    assert image("/Containerfile") == "image:latest"
+        && berth.build_image.Recipe { path: "/Containerfile" }.folder() == "/"
+    for p in ["/a/B__c/Dockerfile", "/x/-/Dockerfile", "/Containerfile"] {
+        assert berth.build_image.full(image(p)) != ""
+    }
+}
+
+test "a name without a registry is of this computer" {
+    assert berth.build_image.full("bakery") == "localhost/bakery:latest"
+    assert berth.build_image.full(" shop/web:1.2 ") == "localhost/shop/web:1.2"
+    assert berth.build_image.full("quay.io/you/web") == "quay.io/you/web:latest"
+    assert berth.build_image.full("localhost:5000/web:x") == "localhost:5000/web:x"
+    for wrong in [
+        "", "Bakery", "a b", "web:", "web:-x", "/web", "web/", "-web", "web@sha256:12", "quay.io/"
+    ] {
+        assert berth.build_image.full(wrong) == ""
+    }
+}
+
+test "what podman says tells how far it is" {
+    assert berth.build_image.far("STEP 3/8: RUN make") is .Some(f)
+        && f == berth.build_image.Far { stage: 1, stages: 1, step: 3, steps: 8 } && f.part() == 0.25
+    assert berth.build_image.far("[2/2] STEP 1/4: FROM x") is .Some(f) && f.part() == 0.5
+    for l in ["--> Using cache 12", "COMMIT x", "[x] STEP 1/2: y", "STEP 1: y"] {
+        assert berth.build_image.far(l) is .None
+    }
+}
+
+test "why it failed is said plainly" {
+    assert berth.build_image.why([
+        "make: *** no rule",
+        "Error: building at STEP \"RUN make -j8\": while running runtime: exit status 2",
+    ]) == "RUN make -j8 ended with error 2"
+    assert berth.build_image.why([]) == "it said nothing"
+    assert berth.build_image.why(["sh: 1: podman: not found", ""]) == "sh: 1: podman: not found"
+    assert berth.build_image.clean(
+        std.bytes.of_str("10%\r50%\r\u{1b}[32mdone\u{1b}[0m\there\r")
+    ) == "done    here"
+}
+
+test "remarks beside a containerfile are none" {
+    let all = berth.build_image.recipes(
+        "/a/Dockerfile\n/a/Dockerfile.md\nfind: no\n/a/Containerfile.dockerignore\n/b/web.Containerfile\n"
+    )
+    assert all.len() == 2 && all[1].file() == "web.Containerfile" && all[1].folder() == "/b"
+}

@@ -188,11 +188,12 @@ fn App.open_menu(mut s: App, project: bool, mut cmds: ui.Cmds<Msg>) {
         items = s.of_box(i, s.sites[i].projects[p].boxes[r], words, name, true)
     } else { items = s.of_project(i, name, true) }
     s.only_items = move items
-    s.getting = false
+    s.writes = .Nothing
     s.open_finder("What to do with $words", mut cmds)
 }
 
 fn App.open_finder(mut s: App, hint: str, mut cmds: ui.Cmds<Msg>) {
+    if s.sheet() { return }
     s.finder = true
     s.find_hint = hint.clone()
     s.find.set("")
@@ -200,10 +201,74 @@ fn App.open_finder(mut s: App, hint: str, mut cmds: ui.Cmds<Msg>) {
     cmds.focus(place(FIND_BOX))
 }
 
+/// Someone may be writing already: what came meanwhile is offered too.
+fn App.offer_anew(mut s: App, i: u64, what: Writes) {
+    if i != s.at || !s.finder || s.writes != what { return }
+    let on = s.item
+    s.found()
+    s.item = if on < s.items.len() { on } else { 0 }
+}
+
+/// The files that answer to what was written, and the path that was.
+fn App.buildable(s: App, typed: str) -> Vec<Item> {
+    let home = s.sites[s.at].feed.home.clone()
+    let words = berth.words.small(typed).split_whitespace()
+    let path = s.sites[s.at].whole(typed.trim())
+    let folders = s.folders_of(s.at)
+    let all: Vec<(u64, str)> = []
+    let known = false
+    for r in s.sites[s.at].recipes {
+        if r.path == path { known = true }
+        let shown = berth.words.small(berth.projects.tilde(r.path, home))
+        let fits = true
+        for w in words { if !shown.contains(w) { fits = false } }
+        // Those of a project first, and of the rest the ones that lie least deep.
+        let deep = r.path.split("/").len() + 1000
+        for f in folders {
+            if !f.is_empty() && r.path.starts_with("$f/") { deep = r.path.split("/").len() }
+        }
+        if fits { all.push((deep, r.path.clone())) }
+    }
+    all.sort_by {
+        (a: (u64, str), b: (u64, str)) -> std.Ordering => if a.0 == b.0 {
+            a.1.cmp(b.1)
+        } else {
+            a.0.cmp(b.0)
+        }
+    }
+    all.truncate(40)
+    let paths = [x.1.clone() for x in all]
+    if path.len() > 1 && path.starts_with("/") && !known {
+        let last = berth.words.small(berth.build_image.Recipe { path: path.clone() }.file())
+        // Of a folder it is the file that has the usual name.
+        paths.push(
+            if last.is_empty() || last.contains("containerfile") || last.contains("dockerfile") {
+                path.clone()
+            } else {
+                "$path/"
+            }
+        )
+    }
+    let out: Vec<Item> = []
+    for p in paths {
+        let name = berth.build_image.Recipe { path: p.clone() }.image()
+        if name.ends_with(":latest") { name = name[..name.len() - 7].clone() }
+        out.push(Item {
+            name: "Build $name"
+            more: berth.projects.tilde(p, home)
+            icon: "hammer"
+            go: .BuildFrom { site: s.at, path: p.clone() }
+        })
+    }
+    out
+}
+
 /// What is answered to what was typed.
 fn App.found(mut s: App) {
-    s.items = if s.getting {
+    s.items = if s.writes is .Image {
         s.gettable(s.find.value)
+    } else if s.writes is .Recipe {
+        s.buildable(s.find.value)
     } else if s.only_items.is_empty() {
         s.answers(s.find.value)
     } else {
@@ -249,6 +314,22 @@ fn App.commands(s: App, typed: str) -> Vec<Item> {
         }
     }
     out.push(Item { name: "Get an image", icon: "arrow-down", key: "A", go: .Get })
+    if s.page is .Store { kind: .Images } {
+        let rows = s.shelf()
+        if s.shelf_at < rows.len() {
+            out.push(Item {
+                name: "Run ${rows[s.shelf_at].name}"
+                icon: "play"
+                key: "R"
+                go: .Run { site: s.at, image: rows[s.shelf_at].names[0].clone() }
+            })
+        }
+    }
+    out.push(Item { name: "Build an image", icon: "hammer", key: "B", go: .AskBuild })
+    if s.build is .Some(b) && b.going {
+        out.push(Item { name: "Show the build", icon: "hammer", go: .ShowBuild })
+        out.push(Item { name: "Stop the build", icon: "x", go: .StopBuild })
+    }
     if s.fetching is .Some(_) {
         out.push(Item { name: "Stop fetching images", icon: "x", go: .StopFetching })
     }
@@ -283,6 +364,16 @@ fn App.commands(s: App, typed: str) -> Vec<Item> {
     if typed.is_empty() { return out }
     for i in 0..s.sites.len() {
         let far = if i == s.at { "" } else { " on ${s.sites[i].name()}" }
+        for x in s.sites[i].stores.images {
+            for n in x.names {
+                out.push(Item {
+                    name: "Run ${tidy(n)}"
+                    more: "a new container$far"
+                    icon: "play"
+                    go: .Run { site: i, image: n.clone() }
+                })
+            }
+        }
         for q in s.sites[i].projects {
             let all = s.of_project(i, q.name, false)
             // Alone, it is called as its project is.
@@ -357,7 +448,7 @@ pub fn App.answers(s: App, typed: str) -> Vec<Item> {
             ) + (if site == s.at { 0 } else { 1 })
             .ShellIn { site, .. } | .Details { site, .. } | .Compose {
                 site, ..
-            } | .UnitOf { site, .. } | .Update { site, .. } => if site == s.at {
+            } | .UnitOf { site, .. } | .Update { site, .. } | .Run { site, .. } => if site == s.at {
                 0
             } else {
                 1

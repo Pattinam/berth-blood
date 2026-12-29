@@ -285,6 +285,7 @@ pub fn App.tend(mut s: App) -> bool {
             s.is_over(job)
         } else { j += 1 }
     }
+    s.watch()
     let now = s.ns
     if s.notice is .Some(n) && n.until > 0 && now > n.until {
         s.notice = .None
@@ -430,6 +431,10 @@ pub fn App.answered(mut s: App, call: berth.call.Call, a: berth.call.Answer) {
         .Drop => s.dropped(a)
         .Copy => s.copied_one(call.file, a)
         .Names | .Pull | .Look { .. } => s.fetch_heard(call.to, a)
+        .Wants {
+            ..
+        } | .Make { .. } | .Begin { .. } | .Watch { .. } => s.run_heard(call.key, call.to, a)
+        .Built { nth } => s.built(nth, a)
         _ if i == s.sites.len() => {}
         .Details { id } => s.detailed(i, id, a)
         .Images | .Volumes | .Disk => s.stored(i, call.to, a)

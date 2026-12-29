@@ -1,0 +1,290 @@
+/// The sheet in which an image is built, with what the build says; it goes on when the sheet is
+/// closed.
+namespace berth.app
+
+pub const BUILD_BOX: [str; 5] = ["berth", "build-sheet", "place", "card", "fields"]
+
+/// More of what a build says is not kept.
+const SAYS: u64 = 20_000
+
+/// The fields: image and folder.
+pub struct Build {
+    pub nth: u64
+    /// Its computer.
+    pub key: str
+    pub recipe: berth.build_image.Recipe
+    pub form: Form
+    /// The sheet is on screen; the build goes on without it.
+    pub open: bool = true
+    /// It was begun, with this.
+    pub plan: Option<berth.build_image.Plan> = .None
+    pub going: bool = false
+    pub stopped: bool = false
+    pub begun: u64 = 0
+    pub trouble: str = ""
+    pub lines: Vec<str> = []
+    pub far: Option<berth.build_image.Far> = .None
+    pub top: f32 = 0.0
+    /// The end is on screen, and stays there.
+    at_end: bool = true
+    /// So many letters are out of sight to the left.
+    pub left: u64 = 0
+}
+
+/// The name of what is built, once it was begun.
+pub fn Build.image(b: Build) -> str { if b.plan is .Some(p) { p.image.clone() } else { "" } }
+
+pub fn step_words(f: berth.build_image.Far) -> str {
+    "step ${f.step} of ${f.steps}${if f.stages > 1 { ", stage ${f.stage} of ${f.stages}" } else { "" }}"
+}
+
+/// Something is being built, and its sheet is not open.
+pub fn App.building_apart(s: App) -> bool {
+    if s.build is .Some(b) { b.going && !b.open } else { false }
+}
+
+/// Looks for files to build from. What is known stays until it has looked.
+fn App.look_for_recipes(mut s: App, i: u64) {
+    if s.still {
+        s.sites[i].recipes = berth.demo.recipes(s.sites[i].key)
+        return
+    }
+    if s.sites[i].recipes_reading { return }
+    s.sites[i].recipes_reading = true
+    s.asks.push(berth.asks.Ask {
+        key: s.sites[i].key.clone()
+        script: berth.build_image.FIND
+        args: s.folders_of(i)
+        to: .Recipes
+    })
+}
+
+/// The folders of a computer's projects.
+fn App.folders_of(s: App, i: u64) -> Vec<str> {
+    let all = s.seen.folders.get(s.sites[i].key) ?? Map.new<str, str>()
+    [x.1.clone() for x in all.entries()]
+}
+
+fn App.recipes_came(mut s: App, i: u64, t: berth.asks.Told) {
+    s.sites[i].recipes_reading = false
+    if t.code == 0 { s.sites[i].recipes = berth.build_image.recipes(t.text()) }
+    s.offer_anew(i, .Recipe)
+}
+
+/// The sheet to build from this file.
+fn App.open_build(mut s: App, i: u64, path: str) {
+    if s.sheet() || s.finder || s.ask is .Some(_) { return }
+    if s.build is .Some(b) && b.going {
+        s.say("An image is being built already", "", false)
+        return s.show_build()
+    }
+    let recipe = berth.build_image.Recipe { path: path.clone() }
+    s.notice = .None
+    s.last_build += 1
+    let fields: Vec<Text> = [
+        Text.new(recipe.image(), true),
+        Text.new(berth.projects.tilde(recipe.folder(), s.sites[i].feed.home), true),
+    ]
+    s.build = .Some(Build {
+        nth: s.last_build, key: s.sites[i].key.clone(), recipe, form: Form { fields }
+    })
+}
+
+fn App.show_build(mut s: App) {
+    let now = std.mem.replace(mut s.build, .None)
+    if move now is .Some(b) {
+        b.open = true
+        b.at_end = true
+        s.build = .Some(move b)
+        s.move_said(0.0)
+    }
+}
+
+/// Esc: the sheet goes, and what is being built goes on.
+fn App.leave_build(mut s: App) {
+    let now = std.mem.replace(mut s.build, .None)
+    if move now is .Some(b) {
+        b.open = false
+        if b.going { s.build = .Some(move b) }
+    }
+}
+
+fn App.do_build(mut s: App) {
+    let now = std.mem.replace(mut s.build, .None)
+    if move now is .Some(b) {
+        if b.open && !b.going && s.site_of(b.key) is .Some(i) {
+            let image = berth.build_image.full(b.form.fields[0].text)
+            let folder = s.sites[i].whole(b.form.fields[1].text.trim())
+            if image.is_empty() {
+                b.trouble = "An image is called like bakery or shop/web:2, in small letters"
+            } else if !folder.starts_with("/") {
+                b.trouble = "The folder begins with / or ~"
+            } else {
+                let plan = berth.build_image.Plan { file: b.recipe.path.clone(), folder, image }
+                b.going = true
+                b.stopped = false
+                b.form.keep(true)
+                b.trouble = ""
+                b.far = .None
+                b.lines = []
+                b.top = 0.0
+                b.left = 0
+                b.at_end = true
+                b.begun = s.ns
+                if !s.still {
+                    s.asks.push(berth.asks.Ask {
+                        key: b.key.clone()
+                        script: berth.build_image.BUILD
+                        args: berth.build_image.args(plan, s.podman)
+                        to: .Build { nth: b.nth }
+                    })
+                }
+                b.plan = .Some(plan)
+            }
+        }
+        s.build = .Some(move b)
+    }
+}
+
+fn App.stop_build(mut s: App) {
+    let now = std.mem.replace(mut s.build, .None)
+    if move now is .Some(b) {
+        let nth = b.nth
+        let going = b.going
+        if going { b.stopped = true }
+        s.build = .Some(move b)
+        if !going { return }
+        if s.still { s.build_failed(nth, "") } else { s.halts.push(nth) }
+    }
+}
+
+/// Lines that a build says.
+pub fn App.building(mut s: App, nth: u64, lines: Vec<str>) {
+    let now = std.mem.replace(mut s.build, .None)
+    if move now is .Some(b) {
+        if b.nth == nth {
+            for l in lines {
+                if berth.build_image.far(l) is .Some(f) { b.far = .Some(f) }
+                b.lines.push(l.clone())
+            }
+            if b.lines.len() > SAYS + 500 {
+                let rest = b.lines.view_of()[b.lines.len() - SAYS..].to_vec()
+                b.lines = move rest
+            }
+        }
+        s.build = .Some(move b)
+        s.move_said(0.0)
+    }
+}
+
+fn App.move_said(mut s: App, dy: f32) {
+    let now = std.mem.replace(mut s.build, .None)
+    if move now is .Some(b) {
+        let end = std.num.max(
+            b.lines.len().to_f32() * s.pal.u(SAID_LINE) - s.said_high(b.form), 0.0,
+        )
+        if dy != 0.0 {
+            b.top = std.num.clamp(b.top + dy, 0.0, end)
+            b.at_end = b.top >= end - 1.0
+        }
+        b.top = if b.at_end { end } else { std.num.min(b.top, end) }
+        s.build = .Some(move b)
+    }
+}
+
+fn App.said_aside(mut s: App, by: i64) {
+    let now = std.mem.replace(mut s.build, .None)
+    if move now is .Some(b) {
+        let most: u64 = 0
+        for l in b.lines { most = std.num.max(most, l.len()) }
+        b.left = std.num.clamp(b.left.to_i64() + by, 0, std.num.max(most.to_i64() - 40, 0)).to_u64()
+        s.build = .Some(move b)
+    }
+}
+
+/// The build has ended. Of a new image Podman is asked what there is now.
+pub fn App.build_told(mut s: App, nth: u64, t: berth.asks.Told) {
+    let .Some(b) = s.build else { return }
+    if b.nth != nth || !b.going { return }
+    if t.code == 0 {
+        s.calls.push(berth.call.Call {
+            key: b.key.clone(), path: "/images/json", to: .Built { nth }
+        })
+        return
+    }
+    if !t.why.trim().is_empty() {
+        s.building(nth, [berth.build_image.clean(std.bytes.of_str(l)) for l in t.why.lines()])
+    }
+    let why = if s.build is .Some(b) { berth.build_image.why(b.lines) } else { "" }
+    s.build_failed(nth, why)
+}
+
+fn App.build_failed(mut s: App, nth: u64, why: str) {
+    let now = std.mem.replace(mut s.build, .None)
+    if move now is .Some(b) {
+        if b.nth != nth || !b.going {
+            s.build = .Some(move b)
+            return
+        }
+        let name = tidy(b.image())
+        if b.stopped && !b.open { return s.say("$name is not built: it was stopped", "", false) }
+        b.going = false
+        b.form.keep(false)
+        b.trouble = if b.stopped { "It was stopped" } else { why.clone() }
+        b.at_end = true
+        let open = b.open
+        s.build = .Some(move b)
+        s.move_said(0.0)
+        if !open {
+            s.say("$name could not be built", why, true)
+            s.offer("Show what it said", .ShowBuild)
+        }
+    }
+}
+
+/// The new image is there.
+fn App.built(mut s: App, nth: u64, a: berth.call.Answer) {
+    let now = std.mem.replace(mut s.build, .None)
+    if move now is .Some(b) {
+        if b.nth != nth || !b.going {
+            s.build = .Some(move b)
+            return
+        }
+        let .Some(i) = s.site_of(b.key) else { return }
+        let image = b.image()
+        if b.open { s.unwritten = true }
+        if a.good && berth.podman.images(a.body) is .Some(all) { s.sites[i].know(all) }
+        if i == s.at { s.read_stores(true) }
+        let behind: Vec<str> = []
+        for p in s.sites[i].projects {
+            for c in s.sites[i].behind(p) {
+                if c.image == image && !behind.contains(p.name) { behind.push(p.name.clone()) }
+            }
+        }
+        if behind.is_empty() {
+            s.say("Built ${tidy(image)}", "", false)
+            s.offer("Run it", .Run { site: i, image })
+        } else {
+            s.say(
+                "Built ${tidy(image)}",
+                "${listed(behind)} still ${if behind.len() == 1 { "runs" } else { "run" }} the older",
+                false,
+            )
+            s.offer("Make ${behind[0]} anew", .Anew { site: i, name: behind[0].clone() })
+        }
+    }
+}
+
+/// What stands beside each field.
+pub fn App.build_notes(s: App, b: Build) -> Vec<Vec<Note>> {
+    let full = berth.build_image.full(b.form.fields[0].text)
+    let there = if s.site_of(b.key) is .Some(i) { s.sites[i].newest.contains(full) } else { false }
+    let image = if full.is_empty() {
+        mind("such as bakery or shop/web:2")
+    } else if there {
+        note("the one that is there loses this name")
+    } else {
+        note(if full.starts_with("localhost/") { "" } else { "named after its registry" })
+    }
+    [[image], [note("what COPY and ADD take from")]]
+}

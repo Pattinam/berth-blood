@@ -537,7 +537,7 @@ pub fn lines(s: berth.app.App, mut v: ui.View<berth.app.Msg>, names: Vec<str>, n
 
 /// The text without its first letters, for reading long lines sideways; no more of it than any
 /// window is wide.
-priv fn from(text: str, letters: u64) -> str {
+pub fn from(text: str, letters: u64) -> str {
     let n: u64 = 0
     let start = text.len()
     let end = text.len()

@@ -35,7 +35,8 @@ while [ $# -gt 0 ]; do
         --own-home) home=1 ;;
         --computer) computer=$2 home=1; shift ;;
         --podman) podman=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock ;;
-        --socket) podman=$2; shift ;;
+        # What is built has to go there too: berth does that with Podman's command.
+        --socket) podman=$2; env+=("BERTH_PODMAN=${BERTH_TEST_PODMAN:-podman --remote --url unix://$2}"); shift ;;
         --press) press=$2; shift ;;
         -h | --help) sed -n '2,/^set /{/^#/p}' "$0"; exit ;;
         -*) echo "desktop.sh: unknown option $1" >&2; exit 2 ;;

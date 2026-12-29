@@ -29,17 +29,20 @@ pub fn Wire.new(raw: i32) -> Wire { Wire { raw } }
 
 /// Asks for `path`. `raw` is -1 when nobody answers at the socket.
 pub fn ask(socket: str, path: str) -> Wire needs { std.sys.Unix, std.sys.Net } {
-    send(socket, "GET", path)
+    send(socket, "GET", path, "")
 }
 
-/// The same with another word than GET: POST does something, DELETE takes something away.
-pub fn send(socket: str, how: str, path: str) -> Wire needs { std.sys.Unix, std.sys.Net } {
+/// The same with another word than GET: POST does something, DELETE takes something away. `give`:
+/// JSON that Podman reads.
+pub fn send(
+    socket: str, how: str, path: str, give: str,
+) -> Wire needs { std.sys.Unix, std.sys.Net } {
     let got = try std.sys.Unix.connect(socket)
     match move got {
         .Err(_) => Wire.new(-1)
         .Ok(fd) => {
             let question = std.bytes.of_str(
-                "$how $path HTTP/1.1\r\nHost: podman\r\nAccept: */*\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                "$how $path HTTP/1.1\r\nHost: podman\r\nAccept: */*\r\n${if give.is_empty() { "" } else { "Content-Type: application/json\r\n" }}Content-Length: ${give.len()}\r\nConnection: close\r\n\r\n$give"
             )
             let asked = try {
                 let _ = std.sys.Net.send(fd, question)?

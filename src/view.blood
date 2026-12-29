@@ -917,10 +917,11 @@ pub fn draw(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
             (115u32, berth.app.Msg.StartStop), (114u32, berth.app.Msg.Chosen { what: .Restart }), (
                 112u32, berth.app.Msg.PauseKey,
             ), (100u32, berth.app.Msg.Delete), (46u32, berth.app.Msg.Menu { project: false }),
-            (117u32, berth.app.Msg.TakeOffer), (116u32, berth.app.Msg.Shell),
-            (102u32, berth.app.Msg.Folder), (99u32, berth.app.Msg.CopyPicked),
-            (118u32, berth.app.Msg.RevealAll), (110u32, berth.app.Msg.Newer),
-            (97u32, berth.app.Msg.Get), (101u32, berth.app.Msg.EditUnit),
+            (98u32, berth.app.Msg.AskBuild), (117u32, berth.app.Msg.TakeOffer),
+            (116u32, berth.app.Msg.Shell), (102u32, berth.app.Msg.Folder),
+            (99u32, berth.app.Msg.CopyPicked), (118u32, berth.app.Msg.RevealAll),
+            (110u32, berth.app.Msg.Newer), (97u32, berth.app.Msg.Get),
+            (101u32, berth.app.Msg.EditUnit),
             (91u32, berth.app.Msg.Span { by: -1 }), (93u32, berth.app.Msg.Span { by: 1 }),
             (49u32, berth.app.Msg.ToPage { page: .Projects }), (50u32, berth.app.Msg.ToPage {
                 page: .Store { kind: .Images }
@@ -958,11 +959,17 @@ pub fn draw(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
             }
         }
         if s.fetching is .Some(_) { berth.sheet.fetching(s, mut v) }
+        if s.building_apart() { berth.sheet.building(s, mut v) }
         if s.notice is .Some(_) { berth.sheet.notice(s, mut v) }
         let set = v.spring("settings", if s.settings { 1.0 } else { 0.0 }, DIALOG)
         if s.settings || set > 0.004 { berth.sheet.settings(s, mut v, set) }
         let edit = v.spring("unit", if s.edit is .Some(_) { 1.0 } else { 0.0 }, DIALOG)
         if s.edit is .Some(_) || edit > 0.004 { berth.sheet.unit(s, mut v, edit) }
+        let run = v.spring("run", if s.run is .Some(_) { 1.0 } else { 0.0 }, DIALOG)
+        if s.run is .Some(_) || run > 0.004 { berth.sheets.run(s, mut v, run) }
+        let on = s.forms() && s.run is .None
+        let build = v.spring("build", if on { 1.0 } else { 0.0 }, DIALOG)
+        if on || build > 0.004 { berth.sheets.build(s, mut v, build) }
         let find = v.spring("finder", if s.finder { 1.0 } else { 0.0 }, POP)
         if s.finder || find > 0.004 { berth.sheet.finder(s, mut v, find) }
         // Drawn from the first picture on, though nothing of them is seen in it: the cursor goes

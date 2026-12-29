@@ -14,7 +14,14 @@ pub enum For {
     /// them.
     Journal { reading: u64, who: u64 }
     Save { path: str }
+    /// The files from which images can be built.
+    Recipes
+    /// An image, by the number of its build. What the script says is handed out as it comes, and it
+    /// goes on until it is done, or until its input ends.
+    Build { nth: u64 }
 }
+
+pub fn For.goes_on(f: For) -> bool { f is .Build { .. } }
 
 @derive(Eq)
 pub struct Ask {
@@ -49,6 +56,8 @@ priv struct Kid {
     /// So much of what it reads was given.
     given: u64
     fed: bool
+    /// What it reads has ended, or may.
+    halted: bool
     until: u64
 }
 
@@ -89,13 +98,15 @@ pub fn Asks.begin(mut k: Asks, move a: Ask, now: u64) -> bool needs { std.sys.Pr
     })
     match move got {
         .Ok(child) => {
+            let on = a.to.goes_on()
             k.all.push_linear(Kid {
                 ask: move a
                 child: move child
                 said: std.bytes.Bytes.new()
                 given: 0
                 fed: false
-                until: now + PATIENCE
+                halted: !on
+                until: if on { 0xFFFFFFFFFFFFFFFF } else { now + PATIENCE }
             })
             true
         }
@@ -105,7 +116,7 @@ pub fn Asks.begin(mut k: Asks, move a: Ask, now: u64) -> bool needs { std.sys.Pr
 
 /// Gives it what it reads, as far as it takes it now.
 priv fn feed(mut k: Kid) needs { std.sys.Process } {
-    if k.fed { return }
+    if k.fed || !k.halted { return }
     let all = std.bytes.of_str(k.ask.give)
     while k.given < all.len() {
         let n: i64 = try {
@@ -128,7 +139,10 @@ pub fn Asks.next(mut k: Asks, now: u64) -> Option<(Ask, Told)> needs { std.sys.P
     while i < k.all.len() {
         feed(mut k.all[i])
         let more: i64 = 1
-        while more > 0 {
+        // One that says very much does not keep the window from being drawn.
+        let left: u64 = 64
+        while more > 0 && left > 0 {
+            left -= 1
             more = try {
                 std.sys.IoChild.read_stdout_within(
                     mut k.all[i].child, mut k.all[i].said, 0,
@@ -138,7 +152,7 @@ pub fn Asks.next(mut k: Asks, now: u64) -> Option<(Ask, Told)> needs { std.sys.P
             }
         }
         let late = now > k.all[i].until
-        if more < 0 && !late {
+        if more != 0 && !late {
             i += 1
             continue
         }
@@ -168,6 +182,40 @@ pub fn Asks.next(mut k: Asks, now: u64) -> Option<(Ask, Told)> needs { std.sys.P
         }
     }
     .None
+}
+
+/// Ends what one that goes on reads: it stops what it does, and then tells its end.
+pub fn Asks.halt(mut k: Asks, nth: u64) {
+    for i in 0..k.all.len() {
+        if k.all[i].ask.to is .Build { nth: n } && n == nth { k.all[i].halted = true }
+    }
+}
+
+/// Whole lines of one that goes on, with its number.
+pub fn Asks.said(mut k: Asks) -> Option<(u64, Vec<str>)> {
+    for i in 0..k.all.len() {
+        let nth = match k.all[i].ask.to { .Build { nth } => nth, _ => continue }
+        let all = k.all[i].said.view_of().to_vec()
+        let end = all.len()
+        while end > 0 && all[end - 1] != '\n' { end -= 1 }
+        if end == 0 { continue }
+        k.all[i].said.clear()
+        k.all[i].said.push_bytes(all.view_of()[end..])
+        return .Some((nth, lines(all.view_of()[..end])))
+    }
+    .None
+}
+
+/// Each as it looks in the end.
+pub fn lines(of: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..of.len() { if of[i] == '\n' {
+        out.push(berth.build_image.clean(of[from..i]))
+        from = i + 1
+    } }
+    if from < of.len() { out.push(berth.build_image.clean(of[from..])) }
+    out
 }
 
 pub fn Asks.close(move k: Asks) needs { std.sys.Process } {

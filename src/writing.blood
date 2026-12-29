@@ -1,0 +1,267 @@
+/// An editor of our own, for a unit's file and for the fields of the sheets.
+///
+/// `ui` has no box of more than one line on Linux, and those of one line keep to themselves where
+/// the cursor
+/// is. Here all of it is one text, with a cursor and the other end of what is chosen, as places in
+/// its bytes.
+namespace berth.app
+
+pub struct Text {
+    pub text: str = ""
+    pub anchor: u64 = 0
+    pub caret: u64 = 0
+    /// The column that the cursor keeps to on its way up and down, in letters; -1: its own.
+    priv goal: i64 = -1
+    pub top: f32 = 0.0
+    /// So many letters are out of sight to the left.
+    pub left: u64 = 0
+    /// The pointer is choosing.
+    pub drags: bool = false
+    /// It has one line, and no more.
+    pub one: bool = false
+    /// It can only be read.
+    pub still: bool = false
+    /// So many times it was changed.
+    changes: u64 = 0
+    /// How it was before each change, and after those that were taken back; with the cursor.
+    priv past: Vec<(str, u64)> = []
+    priv future: Vec<(str, u64)> = []
+    /// Letters written one after the other are one change: the cursor was here after the last.
+    priv wrote: i64 = -1
+}
+
+fn Text.new(text: str, one: bool) -> Text {
+    Text {
+        text: text.clone()
+        one
+        anchor: if one { text.len() } else { 0 }
+        caret: if one { text.len() } else { 0 }
+    }
+}
+
+@derive(Eq)
+pub enum Writing {
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    Text { text: str }
+    /// The pointer at a line, and so many letters from its left edge.
+    Point { line: u64, cells: f32, clicks: u32, extend: bool }
+    Drag { line: u64, cells: f32 }
+    Drop
+}
+
+/// Whether the editor wants this key; the others belong to the window.
+pub fn writes(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if mods.ctrl || mods.opt && !(key is .Left | .Right | .Backspace | .Delete)
+        || mods.cmd && key is .Enter {
+        return false
+    }
+    !(ui.edit_key(key, mods) is .Pass) || key is .Up | .Down | .PageUp | .PageDown | .Enter | .Space
+}
+
+pub fn Text.chosen(t: Text) -> (u64, u64) {
+    (std.num.min(t.anchor, t.caret), std.num.max(t.anchor, t.caret))
+}
+
+/// Where the lines begin.
+pub fn Text.starts(t: Text) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    for i in 0..t.text.len() { if t.text.byte(i) == '\n' { out.push(i + 1) } }
+    out
+}
+
+/// The end of the line that begins there.
+pub fn Text.end_of(t: Text, from: u64) -> u64 {
+    let i = from
+    while i < t.text.len() && t.text.byte(i) != '\n' { i += 1 }
+    i
+}
+
+priv fn Text.start_of(t: Text, at: u64) -> u64 {
+    let i = at
+    while i > 0 && t.text.byte(i - 1) != '\n' { i -= 1 }
+    i
+}
+
+pub fn Text.line(t: Text) -> u64 {
+    let n: u64 = 0
+    for i in 0..t.caret { if t.text.byte(i) == '\n' { n += 1 } }
+    n
+}
+
+/// A tab is as wide as four letters.
+pub const TAB: u64 = 4
+
+/// So many letters are between two places of a line.
+pub fn Text.cells(t: Text, from: u64, to: u64) -> u64 {
+    let (i, n) = (from, 0u64)
+    while i < to {
+        n += if t.text.byte(i) == '\t' { TAB } else { 1 }
+        i = std.num.max(t.step(i, true, .Grapheme), i + 1)
+    }
+    n
+}
+
+/// The place in the line that begins at `from` that is so many letters in.
+pub fn Text.place(t: Text, from: u64, cells: u64) -> u64 {
+    let (i, n, end) = (from, 0u64, t.end_of(from))
+    while i < end && n < cells {
+        n += if t.text.byte(i) == '\t' { TAB } else { 1 }
+        i = std.num.max(t.step(i, true, .Grapheme), i + 1)
+    }
+    std.num.min(i, end)
+}
+
+priv fn Text.step(t: Text, from: u64, right: bool, unit: ui.CaretUnit) -> u64 {
+    ui.edit_step(std.bytes.of_str(t.text), 0, t.text.len(), from, right, unit)
+}
+
+priv fn Text.go(mut t: Text, to: u64, extend: bool) {
+    t.caret = std.num.min(to, t.text.len())
+    if !extend { t.anchor = t.caret }
+    t.goal = -1
+    t.wrote = -1
+}
+
+/// So many lines down, or up. Beyond the first and the last it goes to the very beginning and end.
+priv fn Text.lines_on(mut t: Text, by: i64, extend: bool) {
+    let all = t.starts()
+    let at = t.line()
+    let goal = if t.goal >= 0 { t.goal.to_u64() } else { t.cells(all[at], t.caret) }
+    let to = at.to_i64() + by
+    if to < 0 && at == 0 { return t.go(0, extend) }
+    if to >= all.len().to_i64() && at + 1 == all.len() { return t.go(t.text.len(), extend) }
+    let place = t.place(all[std.num.clamp(to, 0, all.len().to_i64() - 1).to_u64()], goal)
+    t.go(place, extend)
+    t.goal = goal.to_i64()
+}
+
+/// Puts a text in the place of another. `letters`: written by hand, and one change with those
+/// before.
+priv fn Text.put(mut t: Text, from: u64, to: u64, text: str, letters: bool) {
+    if t.still || from == to && text.is_empty() { return }
+    if !letters || from != to || t.wrote != from.to_i64() {
+        if t.past.len() >= 500 { let _ = t.past.remove(0) ?? return }
+        t.past.push((t.text.clone(), t.caret))
+    }
+    t.future = []
+    t.text = "${t.text[..from]}$text${t.text[to..]}"
+    t.go(from + text.len(), false)
+    if letters { t.wrote = t.caret.to_i64() }
+    t.changes += 1
+}
+
+pub fn Text.paste(mut t: Text, text: str) {
+    let (from, to) = t.chosen()
+    let text = text.replace("\r\n", "\n")
+    if t.one { text = text.trim().replace("\n", " ") }
+    t.put(from, to, text, false)
+}
+
+/// Back to how it was, or forth again.
+priv fn Text.turn_back(mut t: Text, back: bool) {
+    if t.still { return }
+    let now = (t.text.clone(), t.caret)
+    let was = if back { t.past.pop() ?? return } else { t.future.pop() ?? return }
+    if back { t.future.push(move now) } else { t.past.push(move now) }
+    t.text = was.0.clone()
+    t.changes += 1
+    t.go(was.1, false)
+}
+
+/// What is to be put on the clipboard, if anything.
+fn Text.write(mut t: Text, w: Writing) -> str {
+    let (from, to) = t.chosen()
+    match w {
+        .Text { text } => t.put(from, to, text, true)
+        .Drop => t.drags = false
+        .Drag { line, cells } => if t.drags { t.go(t.at_point(line, cells), true) }
+        .Point { line, cells, clicks, extend } => {
+            let at = t.at_point(line, cells)
+            let first = t.start_of(at)
+            let end = t.end_of(first)
+            t.drags = clicks < 2
+            t.go(at, extend)
+            if clicks == 2 {
+                let run = ui.edit_run(std.bytes.of_str(t.text), first, end - first, at - first)
+                t.go(first + run.0, false)
+                t.go(first + run.1, true)
+            }
+            if clicks > 2 {
+                t.go(first, false)
+                t.go(end, true)
+            }
+        }
+        .Key { key, mods } => match ui.edit_key(key, mods) {
+            .Move { unit, right, extend } => {
+                // Ctrl with Home and End goes over all of it.
+                let to_end = if mods.cmd {
+                    if right { t.text.len() } else { 0 }
+                } else if right {
+                    t.end_of(t.caret)
+                } else {
+                    t.start_of(t.caret)
+                }
+                if unit is .Line {
+                    t.go(to_end, extend)
+                } else if !extend && from != to && unit is .Grapheme {
+                    t.go(if right { to } else { from }, false)
+                } else {
+                    t.go(t.step(t.caret, right, unit), extend)
+                }
+            }
+            .Delete { unit, right } => if from != to { t.put(from, to, "", false) } else {
+                let other = t.step(t.caret, right, unit)
+                t.put(std.num.min(other, t.caret), std.num.max(other, t.caret), "", false)
+            }
+            .SelectAll => {
+                t.go(0, false)
+                t.go(t.text.len(), true)
+            }
+            .Copy => return t.text[from..to].clone()
+            .Cut => {
+                let out = t.text[from..to].clone()
+                t.put(from, to, "", false)
+                return out
+            }
+            .Undo => t.turn_back(true)
+            .Redo => t.turn_back(false)
+            _ => match key {
+                .Up => t.lines_on(-1, mods.shift)
+                .Down => t.lines_on(1, mods.shift)
+                .PageUp => t.lines_on(-20, mods.shift)
+                .PageDown => t.lines_on(20, mods.shift)
+                .Enter => if !t.one { t.put(from, to, "\n", false) }
+                .Space => t.put(from, to, " ", true)
+                _ => {}
+            }
+        }
+    }
+    ""
+}
+
+priv fn Text.at_point(t: Text, line: u64, cells: f32) -> u64 {
+    let all = t.starts()
+    if line >= all.len() { return t.text.len() }
+    t.place(all[line], (std.num.max(cells, 0.0) + 0.5).to_u64() + t.left)
+}
+
+
+/// How high a line is, how big its letters, in points of the usual size; and each letter is 0.6 of
+/// that wide.
+pub const EDIT_LINE: f32 = 21.0
+pub const EDIT_SIZE: f32 = 12.5
+fn App.cells_in(s: App, wide: f32) -> u64 {
+    std.num.max(wide / (s.pal.u(EDIT_SIZE) * 0.6), 10.0).to_u64()
+}
+
+/// Scrolls to the cursor, where `view` is how much of it is seen and `room` how many letters of a
+/// line.
+fn Text.show(mut t: Text, line: f32, view: f32, room: u64) {
+    let all = t.starts()
+    let at = t.line()
+    t.top = reveal([line for _ in all], at, t.top, view)
+    let cell = t.cells(all[at], t.caret)
+    if cell < t.left { t.left = cell - std.num.min(cell, 8) }
+    if cell > t.left + room { t.left = cell - room + 8 }
+    if cell <= room { t.left = 0 }
+}
