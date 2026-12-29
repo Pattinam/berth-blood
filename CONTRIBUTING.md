@@ -1,6 +1,6 @@
 # Working on berth in Blood
 
-What berth does is decided in [berth](https://github.com/carun/berth) and its `DESIGN.md`; this version follows it.
+What berth does is decided in [berth](https://github.com/pattinam/berth) and its `DESIGN.md`; this version follows it.
 A change to how it behaves belongs there first. Here belong faults of this version, and what Blood can do better.
 
 ## Where things are

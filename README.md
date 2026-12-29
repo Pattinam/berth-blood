@@ -1,6 +1,6 @@
 # berth in Blood
 
-The desktop app [berth](https://github.com/carun/berth) for Podman containers, grouped by project, written in
+The desktop app [berth](https://github.com/pattinam/berth) for Podman containers, grouped by project, written in
 [Blood](https://blood-lang.org). It does what berth in Rust does, and the two can run side by side: they share their
 settings, and each has an icon of its own in the tray.
 
@@ -15,7 +15,7 @@ what `ui` cannot do on Linux yet.
 It needs Linux with Wayland, Blood 0.0.25, Clang, and [wgpu-native](https://github.com/gfx-rs/wgpu-native) v29
 unpacked in `~/.local/wgpu-native`:
 
-    git clone https://github.com/carun/berth-blood && cd berth-blood
+    git clone https://github.com/pattinam/berth-blood && cd berth-blood
     tools/blood-local.sh build
     ./berth-blood --demo     # two invented computers: try everything, nothing is real
     ./berth-blood            # your own containers
@@ -23,7 +23,7 @@ unpacked in `~/.local/wgpu-native`:
 Such a build is for the computer it was made on. Podman's socket has to be on, here and on every other computer:
 `systemctl --user enable --now podman.socket`
 
-What it does, its keys and its settings are in [berth's README](https://github.com/carun/berth#readme).
+What it does, its keys and its settings are in [berth's README](https://github.com/pattinam/berth#readme).
 
 ![The unit file of a container, open to be changed](design/unit.png)
 

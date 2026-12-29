@@ -1,6 +1,6 @@
 # berth in Blood: design
 
-How berth looks and behaves is in [berth's DESIGN.md](https://github.com/carun/berth/blob/main/DESIGN.md), and holds here
+How berth looks and behaves is in [berth's DESIGN.md](https://github.com/pattinam/berth/blob/main/DESIGN.md), and holds here
 too. This file has only what is about Blood. **(owner)** marks a decision by the owner.
 
 - berth goes on in Rust, and this version does what it does. (owner)
