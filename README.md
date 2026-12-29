@@ -1,12 +1,12 @@
-# berth in Blood
+# Berth in Blood
 
-The desktop app [berth](https://github.com/pattinam/berth) for Podman containers, grouped by project, written in
-[Blood](https://blood-lang.org). It does what berth in Rust does, and the two can run side by side: they share their
+The desktop app [Berth](https://github.com/pattinam/berth) for Podman containers, grouped by project, written in
+[Blood](https://blood-lang.org). It does what Berth in Rust does, and the two can run side by side: they share their
 settings, and each has an icon of its own in the tray.
 
-![berth with three projects: each is a stack of boxes, one box for every 32 MB of memory](design/projects.png)
+![Berth with three projects: each is a stack of boxes, one box for every 32 MB of memory](design/projects.png)
 
-berth goes on in Rust. This version is there to see how far Blood and its `ui` package go for a whole app: live
+Berth goes on in Rust. This version is there to see how far Blood and its `ui` package go for a whole app: live
 containers, logs, graphs, an editor, other computers through SSH, a tray icon. `DESIGN.md` compares the two, and says
 what `ui` cannot do on Linux yet.
 
@@ -23,7 +23,7 @@ unpacked in `~/.local/wgpu-native`:
 Such a build is for the computer it was made on. Podman's socket has to be on, here and on every other computer:
 `systemctl --user enable --now podman.socket`
 
-What it does, its keys and its settings are in [berth's README](https://github.com/pattinam/berth#readme).
+What it does, its keys and its settings are in [Berth's README](https://github.com/pattinam/berth#readme).
 
 ![The unit file of a container, open to be changed](design/unit.png)
 

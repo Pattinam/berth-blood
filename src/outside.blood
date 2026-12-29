@@ -65,7 +65,7 @@ pub fn clock(mut s: berth.app.App) needs { std.sys.Clock } {
 
 /// Containers are looked at closely by the dozen, but not all at once.
 const AT_ONCE: u64 = 6
-const FLOOR: str = "berth could not write the file: is the disk full, or the folder not yours?"
+const FLOOR: str = "Berth could not write the file: is the disk full, or the folder not yours?"
 
 /// A file that did not exist and that only its owner can read, in a folder of the same kind; -1 if
 /// it can not be.

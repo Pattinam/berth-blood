@@ -288,7 +288,7 @@ fn App.fetch_heard(mut s: App, to: berth.call.For, a: berth.call.Answer) {
                     s.say(
                         "Images could not be fetched",
                         if a.why.is_empty() {
-                            "Podman gave an answer berth does not know"
+                            "Podman gave an answer Berth does not know"
                         } else {
                             a.why.clone()
                         },
@@ -443,7 +443,7 @@ fn App.ask_anew(mut s: App, i: u64, project: str) {
     if more.is_empty() {
         s.say(
             "$who $runs",
-            "berth does not know the command they were made with. Delete them and run it again.",
+            "Berth does not know the command they were made with. Delete them and run it again.",
             false,
         )
         return

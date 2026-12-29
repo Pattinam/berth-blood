@@ -349,7 +349,7 @@ fn App.commands(s: App, typed: str) -> Vec<Item> {
         out.push(Item {
             name: "Settings: ${x.name()}"
             icon: x.icon()
-            key: if x is .Appearance { "Ctrl ," } else { "" }
+            key: if x is .Appearance { "Ctrl ," } else if x is .Keys { "?" } else { "" }
             go: .Section { s: x }
         })
     }
@@ -360,7 +360,7 @@ fn App.commands(s: App, typed: str) -> Vec<Item> {
         name: "Text of the usual size", icon: "type", key: "Ctrl 0", go: .TextBy { by: 0 }
     })
     out.push(Item { name: "Close the window", icon: "cap-close", key: "Ctrl W", go: .CloseWindow })
-    out.push(Item { name: "Quit berth", icon: "x", key: "Ctrl Q", go: .Quit })
+    out.push(Item { name: "Quit Berth", icon: "x", key: "Ctrl Q", go: .Quit })
     if typed.is_empty() { return out }
     for i in 0..s.sites.len() {
         let far = if i == s.at { "" } else { " on ${s.sites[i].name()}" }

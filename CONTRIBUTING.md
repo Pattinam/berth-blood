@@ -1,10 +1,10 @@
-# Working on berth in Blood
+# Working on Berth in Blood
 
-What berth does is decided in [berth](https://github.com/pattinam/berth) and its `DESIGN.md`; this version follows it.
+What Berth does is decided in [Berth](https://github.com/pattinam/berth) and its `DESIGN.md`; this version follows it.
 A change to how it behaves belongs there first. Here belong faults of this version, and what Blood can do better.
 
 ## Where things are
-- `main.blood` opens the window; `app.blood` holds what berth knows and what every key does (`App.on`).
+- `main.blood` opens the window; `app.blood` holds what Berth knows and what every key does (`App.on`).
 - `outside.blood` alone talks to the world, between two pictures: sockets, SSH, shells, files. `App` only asks.
 - `feed.blood` reads a computer's Podman, `act.blood` starts and stops, `quadlet.blood` knows units of systemd.
 - `writing.blood` is our own text box, of one line or many. `form.blood` puts several on a sheet: `run_sheet.blood`
@@ -21,7 +21,7 @@ A change to how it behaves belongs there first. Here belong faults of this versi
   `tools/test-podman.sh tools/blood-local.sh test berth.real_tests berth.real_build_tests` makes a throwaway Podman,
   `tools/test-computer.sh tools/blood-local.sh test berth.quadlet_tests berth.real_build_tests` a throwaway computer
   with systemd and SSH.
-- `tools/desktop.sh` runs berth in a desktop that nobody sees, presses keys in it and takes pictures.
+- `tools/desktop.sh` runs Berth in a desktop that nobody sees, presses keys in it and takes pictures.
 - `tools/blood-local.sh shots` makes a program that opens the demo with one thing open.
 - `tools/icons-to-blood.py` turns `assets/icons` into strokes.
 - No real project, computer or person in code, tests, pictures or commits.

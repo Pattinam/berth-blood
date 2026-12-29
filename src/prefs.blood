@@ -64,7 +64,7 @@ pub fn read(text: str) -> (Prefs, str) {
     let v = try {
         toml.parse(text)?
     } catch { e =>
-        return (move p, "it is not in the form berth writes")
+        return (move p, "it is not in the form Berth writes")
     }
     let mode = v.get_str("mode") ?? "system"
     p.mode = if mode == "dark" { .Dark } else if mode == "light" { .Light } else { .System }

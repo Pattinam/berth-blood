@@ -489,7 +489,7 @@ pub fn refused(a: berth.asks.Told, file: str) -> str {
     match a.code {
         0 => ""
         3 => "The file is not there any more"
-        4 => "Someone else has changed the file since berth read it. Close this and open it again"
+        4 => "Someone else has changed the file since Berth read it. Close this and open it again"
         5 => "Quadlet is not on that computer, so the file could not be checked"
         7 => if said.is_empty() { "Quadlet cannot read it" } else { plainly(said, file) }
         8 => "The file could not be written: $why"

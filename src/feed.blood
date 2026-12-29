@@ -284,9 +284,9 @@ priv fn Feed.log_ended(
         return
     }
     let more = if good {
-        "berth shows no new lines here: "
+        "Berth shows no new lines here: "
     } else {
-        "berth can not read this log: "
+        "Berth can not read this log: "
     }
     news.push(.Said {
         who: l.who
@@ -312,7 +312,7 @@ priv fn Feed.listed(mut f: Feed, now: u64, mut news: Vec<News>) {
         }
     }
     match move got {
-        .None => f.lose("Podman gave an answer berth does not know", now, mut news)
+        .None => f.lose("Podman gave an answer Berth does not know", now, mut news)
         .Some(listing) => {
             f.tries = 0
             if !(f.link is .Up) {

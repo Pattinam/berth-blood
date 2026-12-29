@@ -36,8 +36,8 @@ pub fn Section.icon(s: Section) -> str {
 pub fn Section.about(s: Section) -> str {
     match s {
         .Appearance => "Themes, text size, rows and movement"
-        .Reading => "How often berth looks, and how much it shows"
-        .Usage => "What berth itself needs, and how quickly it answers"
+        .Reading => "How often Berth looks, and how much it shows"
+        .Usage => "What Berth itself needs, and how quickly it answers"
         .Computers => "Where your containers run"
         .Keys => "Everything can be done from the keyboard"
         .About => "Version, licence and thanks"
@@ -94,7 +94,7 @@ pub enum Msg {
     NextSite
     Project { name: str }
     Deck { of: u64, who: i64 }
-    Box { id: str, twice: bool }
+    Box { id: str }
     /// Only the logs of this container; -1: of all.
     Only { who: i64 }
     ToPage { page: Page }
@@ -350,6 +350,8 @@ pub struct App {
     pub page: Page = .Projects
     /// The chosen container is open beside the list.
     pub drawer: bool = false
+    /// When the rows have come to rest after a click opened one.
+    pub settled: u64 = 0
     pub tab: Tab = .Logs
     pub graph: Graph = .Processor
     /// Minutes.
@@ -1054,7 +1056,7 @@ pub fn App.piles(s: App) -> Vec<berth.deck.Pile> {
                 if s.sites[site].use_at(c.id) is .Some(i) { s.sites[site].uses[i].boxed } else { 0 }
                 for c in q.boxes
             ]
-            words: std.num.max(over, if q.live() { 100.0 } else { 60.0 })
+            words: std.num.max(over, if q.live() { 100.0 } else { 76.0 })
         })
     }
     out
@@ -1238,9 +1240,12 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .Slide { to } => s.slide = to
-        .Box { id, twice } => {
+        // As one opens the rows move up, and the second click of a double one would meet another.
+        // `ui` counts clicks for each row by itself, so it does not tell.
+        .Box { id } => if s.ns >= s.settled {
+            if !s.drawer { s.settled = s.ns + 500_000_000 }
             s.choose_box(id)
-            if twice { s.open_box() }
+            s.open_box()
         }
         .Only { who } => s.show_only(who)
         .ToPage { page } => {

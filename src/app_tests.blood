@@ -244,6 +244,24 @@ test "the cursor is in the box as soon as it opens, though it still moves" {
     }
 }
 
+test "a question mark shows the keys" {
+    let d = Desk.new()
+    d.press("shift-?")
+    assert d.s.settings && d.s.section is .Keys
+    d.press("esc")
+    assert !d.s.settings
+    // While something is written, or a question or a sheet is open, it is a letter like any other.
+    d.press("ctrl-f shift-?")
+    assert !d.s.settings
+    d.press("esc esc h d")
+    assert d.s.ask is .Some(_)
+    d.press("shift-?")
+    assert d.s.ask is .Some(_)
+    assert !d.s.settings
+    d.press("n b enter shift-?")
+    assert d.s.forms() && !d.s.settings
+}
+
 priv fn says(d: Desk) -> str { if d.s.notice is .Some(n) { n.text.clone() } else { "" } }
 priv fn edited(d: Desk) -> str { if d.s.edit is .Some(e) { e.whole() } else { "none" } }
 priv fn trouble(d: Desk) -> str { if d.s.edit is .Some(e) { e.trouble.clone() } else { "none" } }

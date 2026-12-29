@@ -321,7 +321,7 @@ priv fn Run.look(mut r: Run, i: u64, a: berth.call.Answer, now: u64, mut steps: 
         return
     }
     let .Some(d) = berth.podman.details(a.body) else {
-        r.fail(i, "Podman gave an answer berth does not know", mut steps)
+        r.fail(i, "Podman gave an answer Berth does not know", mut steps)
         return
     }
     let took = now - r.all[i].begun

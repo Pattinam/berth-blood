@@ -1,9 +1,9 @@
-# berth in Blood: design
+# Berth in Blood: design
 
-How berth looks and behaves is in [berth's DESIGN.md](https://github.com/pattinam/berth/blob/main/DESIGN.md), and holds here
+How Berth looks and behaves is in [Berth's DESIGN.md](https://github.com/pattinam/berth/blob/main/DESIGN.md), and holds here
 too. This file has only what is about Blood. **(owner)** marks a decision by the owner.
 
-- berth goes on in Rust, and this version does what it does. (owner)
+- Berth goes on in Rust, and this version does what it does. (owner)
 - It keeps its own copies of fonts, icons and test tools, so that it can be built alone. (owner)
 - Its program, menu entry and tray icon are called `berth-blood`, so that both can be installed. (owner) The settings
   are one file for both.
@@ -46,6 +46,6 @@ Worth knowing in Blood:
 - A row paints rectangles only before its first part; later ones are left out without a word.
 - What is wholly unseen cannot have the cursor. A card that fades in begins at 2%, or its text box stays without.
 - A socket that has ended is always ready: whoever still waits for it goes round and round (`Wire.waits`).
-- Without a window `ui` looks 250 times a second, so berth then waits by itself (`berth.home.wait`).
+- Without a window `ui` looks 250 times a second, so Berth then waits by itself (`berth.home.wait`).
 - There is no package for D-Bus. `bus.blood` holds as much of it as the tray needs.
 - `ui` needs wgpu-native in `/usr/local`, or `tools/blood-local.sh`.

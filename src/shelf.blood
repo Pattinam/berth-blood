@@ -161,7 +161,7 @@ fn App.stored(mut s: App, i: u64, what: berth.call.For, a: berth.call.Answer) {
     }
     if bad && s.sites[i].stores.reading {
         let why = if a.why.is_empty() {
-            "Podman gave an answer berth does not know"
+            "Podman gave an answer Berth does not know"
         } else {
             a.why.clone()
         }

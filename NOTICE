@@ -1,14 +1,14 @@
-berth-blood: berth in Blood
+berth-blood: Berth in Blood
 Copyright 2026 Arun
 
 Licensed under the Apache License, Version 2.0 (see LICENSE). It comes WITHOUT ANY WARRANTY.
 
 Parts of the window (named at the top of each file that holds them) come from BoltTorrent 2.4.1
 (https://github.com/Piwqust/BoltTorrent/tree/v2.4.1), Copyright 2026 Piwqust, licensed under the
-Apache License, Version 2.0, and were changed for berth. That is its last version under this license; the
-later ones are under the GPL. berth is not BoltTorrent, and uses neither its name nor its logo.
+Apache License, Version 2.0, and were changed for Berth. That is its last version under this license; the
+later ones are under the GPL. Berth is not BoltTorrent, and uses neither its name nor its logo.
 
-Fonts: Archivo, Copyright 2020 The Archivo Project Authors, cut to still weights by tools/cut-fonts.py of berth;
+Fonts: Archivo, Copyright 2020 The Archivo Project Authors, cut to still weights by tools/cut-fonts.py of Berth;
 Commit Mono, Copyright 2023 Commit Mono authors. Both under the SIL Open Font License 1.1
 (assets/fonts/LICENSE.txt).
 Icons: with icons, MIT (assets/icons/LICENSE.txt). chevron-left is their

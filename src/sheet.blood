@@ -290,9 +290,17 @@ pub fn unit(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: f32) {
                 gap: p.u(4.0)
                 pad: ui.Insets.xy(p.u(14.0), 0.0)
             }) { mut v =>
-                berth.view.chip(mut v, e.unit.file, e.unit.file, true, 13.5, p, .OpenFile {
-                    path: e.unit.path.clone()
-                })
+                berth.view.chips(
+                    mut v,
+                    "open",
+                    [("file", e.unit.file.clone(), berth.app.Msg.OpenFile {
+                        path: e.unit.path.clone()
+                    })],
+                    0,
+                    13.5,
+                    4.0,
+                    p,
+                )
                 // The files that belong to it can be opened from here, as long as nothing is lost
                 // by it.
                 for u in e.unit.names(s.sites[i].units) {
@@ -568,7 +576,7 @@ priv const ROWS: (str, str, str) = (
 )
 priv const TRAY: (str, str, str) = (
     "Stay in the tray when",
-    "The links stay up, and berth is back at once. Ctrl Q ends it",
+    "The links stay up, and Berth is back at once. Ctrl Q ends it",
     "tray icon background close quit hide window",
 )
 priv const MOVES: (str, str, str) = (
@@ -615,7 +623,7 @@ priv const MEMORY: (str, str, str) = (
     "Memory", "Shared: libraries that other programs use as well", "ram rss resident private",
 )
 priv const SPENT: (str, str, str) = (
-    "Processor time", "All that berth has used since it was started", "cpu uptime",
+    "Processor time", "All that Berth has used since it was started", "cpu uptime",
 )
 priv const CARD: (str, str, str) = ("Graphics card", "It draws the window", "gpu driver vulkan")
 priv const SSH: (str, str, str) = (
@@ -627,13 +635,13 @@ priv const HANDLES: (str, str, str) = ("Threads and open files", "", "handles de
 priv const ADD: (str, str, str) = ("", "", "computers add a computer ssh host machine")
 
 /// The keys as the settings list them.
-priv const KEYS: [(str, str, str); 34] = [
+priv const KEYS: [(str, str, str); 35] = [
     ("Move up and down", "J", "K"), ("Projects, containers", "H", "L"),
     ("First, last", "G G", "Shift G"),
     ("Start or stop what is chosen", "S", ""), ("Restart it", "R", ""),
     ("Pause it, or let it go on", "P", ""),
     ("Delete it, after a question", "D", ""), ("Everything that can be done with it", ".", ""),
-    ("Undo, while berth offers it", "U", ""),
+    ("Undo, while Berth offers it", "U", ""),
     ("Open the container", "Enter", ""), ("Its logs, its settings, its unit", "Tab", ""),
     ("Show what is secret in its settings", "V", ""),
     ("An earlier or later stretch of its graph", "[", "]"), ("Shell in the container", "T", ""),
@@ -646,12 +654,12 @@ priv const KEYS: [(str, str, str); 34] = [
     ("Do what a sheet says: run, build", "Ctrl Enter", ""), ("Next computer", "M", ""),
     ("Find anything, or run a command", "Ctrl P", ""),
     ("Larger or smaller text", "Ctrl +", "Ctrl -"), ("Text of the usual size", "Ctrl 0", ""),
-    ("Settings", "Ctrl ,", ""), ("Close what is open", "Esc", ""),
+    ("Settings", "Ctrl ,", ""), ("All these keys", "?", ""), ("Close what is open", "Esc", ""),
     ("Close the window", "Ctrl W", ""), ("Quit", "Ctrl Q", ""),
 ]
 
 priv const ABOUT: [(str, str, str); 3] = [
-    ("berth", "Version ${berth.VERSION}, in Blood.", ""),
+    ("Berth", "Version ${berth.VERSION}, in Blood.", ""),
     (
         "Licence",
         "Apache License, version 2.0. It comes without any warranty.",
@@ -813,7 +821,7 @@ priv fn choice(
             wide.push(berth.view.segment_wide(mut v, false, all[i].0, false, p))
             if all[i].1 { on = i }
         }
-        berth.view.glider(mut v, wide, on, p.u(3.0), p.u(26.0), 7.0, p.btn, p)
+        berth.view.glider(mut v, wide, on, p.u(2.0), p.u(3.0), p.u(26.0), 7.0, p.btn, p)
         for i in 0..all.len() {
             berth.view.segment(mut v, i, "", all[i].0, all[i].1, false, p, .Set { to: all[i].2 })
         }
@@ -993,7 +1001,7 @@ priv fn reading(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
         }
         line(s, mut v, mut n, EMPTY) { mut v => toggle(mut v, q.empty, p, .Empty) }
     }
-    part(s, mut v, .Reading, "Outside berth", [SHELLS]) { mut v, mut n =>
+    part(s, mut v, .Reading, "Outside Berth", [SHELLS]) { mut v, mut n =>
         if s.terminals.is_empty() {
             tell(s, mut v, mut n, SHELLS, "None was found")
             return
@@ -1226,7 +1234,7 @@ priv fn usage(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
         berth.view.say(
             mut v,
             "how",
-            "While this page is open berth reads and draws it anew every second, and that is in the figures too. The lines show the last five minutes at most.",
+            "While this page is open Berth reads and draws it anew every second, and that is in the figures too. The lines show the last five minutes at most.",
             p,
             13.5,
             berth.theme.REGULAR,
@@ -1343,7 +1351,7 @@ priv fn computers(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
         berth.view.say(
             mut v,
             "how",
-            "berth reaches another computer through SSH with the key you already have, and opens no port on it. It needs Podman's socket there: systemctl --user enable --now podman.socket",
+            "Berth reaches another computer through SSH with the key you already have, and opens no port on it. It needs Podman's socket there: systemctl --user enable --now podman.socket",
             p,
             13.5,
             berth.theme.REGULAR,

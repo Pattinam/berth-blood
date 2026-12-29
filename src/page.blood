@@ -13,7 +13,7 @@ pub fn project(s: berth.app.App, mut v: ui.View<berth.app.Msg>, wide: f32) {
         let (title, more) = match s.sites[site].feed.link {
             .Up => ("No containers", "What you start with Podman shows up here by itself.")
             .Lost { why } => (
-                "${s.sites[site].name()} is not connected", "$why. berth keeps trying.",
+                "${s.sites[site].name()} is not connected", "$why. Berth keeps trying.",
             )
             _ => ("Connecting to ${s.sites[site].name()}", "")
         }
@@ -297,9 +297,7 @@ priv fn row(s: berth.app.App, mut v: ui.View<berth.app.Msg>, at: u64, i: u64, of
     }
     v.on_input { move e =>
         match e.kind {
-            .Down { button, clicks } if button is .Left => .Send(berth.app.Msg.Box {
-                id: id.clone(), twice: clicks == 2
-            })
+            .Down { button, .. } if button is .Left => .Send(berth.app.Msg.Box { id: id.clone() })
             _ => .Pass
         }
     }
@@ -447,13 +445,19 @@ priv fn logs(s: berth.app.App, mut v: ui.View<berth.app.Msg>, at: u64) {
             align: .Center
             style: v.style(ui.Style { clip_children: true })
         }) { mut v =>
-            berth.view.chip(mut v, "all", "All", s.only < 0, 12.5, p, .Only { who: -1 })
+            let whose: Vec<(str, str, berth.app.Msg)> = [
+                ("all", "All", berth.app.Msg.Only { who: -1 })
+            ]
             for i in 0..names.len() {
-                berth.view.chip(
-                    mut v, "only ${names[i]}", names[i], s.only == i.to_i64(), 12.5, p,
-                    .Only { who: i.to_i64() },
+                whose.push(
+                    ("only ${names[i]}", names[i].clone(), berth.app.Msg.Only { who: i.to_i64() })
                 )
             }
+            // Another project has a row of its own: nothing glides over from the last one.
+            berth.view.chips(
+                mut v, "of ${s.sites[s.at].projects[at].name}", whose, (s.only + 1).to_u64(), 12.5,
+                4.0, p,
+            )
         }
         berth.view.search(mut v, 190.0, 30.0, p) { mut v =>
             berth.view.field(mut v, "log-box", "Search logs", s.query, 13.5, p) { move change =>

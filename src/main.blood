@@ -20,7 +20,7 @@ pub fn main() -> u8 {
         let door = match berth.single.start(name) {
             .First { door } => move door
             .Second { heard } => {
-                if !heard { std.sys.Stdio.eprintln("berth runs already, but does not answer.") }
+                if !heard { std.sys.Stdio.eprintln("Berth runs already, but does not answer.") }
                 return if heard { 0u8 } else { 1u8 }
             }
         }
@@ -86,7 +86,7 @@ pub fn run(
     while r.next(mut s, |s, mut sh| {
         // What is not named here is closed.
         if s.away { return }
-        sh.window_with(.Main, "berth (Blood)", ui.app.WindowSpec {
+        sh.window_with(.Main, "Berth (Blood)", ui.app.WindowSpec {
             kind: .Standard {
                 initial_size: ui.app.Size { w: size.0, h: size.1 }
                 min: .Some(ui.app.Size { w: 940.0, h: 600.0 })

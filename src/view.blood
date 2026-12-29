@@ -154,14 +154,15 @@ pub fn segment_wide(
 }
 
 /// The ground under the chosen one of several side by side: it glides from one to the next. `wide`
-/// is how wide each of them is, `inset` how far they stand from the row's edge.
+/// is how wide each of them is, `gap` the air between them, `inset` how far they stand from the
+/// row's edge.
 pub fn glider(
-    mut v: ui.View<berth.app.Msg>, wide: Vec<f32>, on: u64, inset: f32, high: f32, radius: f32,
-    colour: ui.Color, p: berth.theme.Palette,
+    mut v: ui.View<berth.app.Msg>, wide: Vec<f32>, on: u64, gap: f32, inset: f32, high: f32,
+    radius: f32, colour: ui.Color, p: berth.theme.Palette,
 ) {
     if on >= wide.len() { return }
     let at = inset
-    for i in 0..on { at += wide[i] + p.u(2.0) }
+    for i in 0..on { at += wide[i] + gap }
     let x = v.spring("glide", at, TOGGLE)
     let w = v.spring("glide-wide", wide[on], TOGGLE)
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, inset, w, high), fill: colour, radius })
@@ -221,7 +222,7 @@ pub fn tap(
     }
 }
 
-/// One of several words side by side.
+/// Words to click on, alone. `on`: with a ground.
 pub fn chip(
     mut v: ui.View<berth.app.Msg>,
     key: str,
@@ -244,6 +245,40 @@ pub fn chip(
     }) { mut v =>
         v.on_click(move msg)
         say(mut v, "text", text, p, size, berth.theme.MEDIUM, if on { p.ink } else { p.soft })
+    }
+}
+
+/// Several words side by side, one of them chosen: what each is called here, its words, and what a
+/// click on it means. The ground under the chosen one glides, as in the bar.
+pub fn chips(
+    mut v: ui.View<berth.app.Msg>, key: str, all: Vec<(str, str, berth.app.Msg)>, on: u64,
+    size: f32, gap: f32, p: berth.theme.Palette,
+) {
+    v.row(key, ui.Box { w: .Hug, gap: p.u(gap), align: .Center }) { mut v =>
+        let wide: Vec<f32> = [
+            v.measure_text(x.1, font(p, size, berth.theme.MEDIUM)) + p.u(18.0)
+            for x in all
+        ]
+        glider(mut v, wide, on, p.u(gap), 0.0, p.u(size * 1.9), 6.0, p.sel, p)
+        for i in 0..all.len() {
+            let t = v.spring("on ${all[i].0}", if i == on { 1.0 } else { 0.0 }, TOGGLE)
+            v.row(all[i].0, ui.Box {
+                w: .Hug
+                h: fixed(p.u(size * 1.9))
+                align: .Center
+                style: v.style(ui.Style {
+                    hover_bg: if i == on { .None } else { .Some(p.hover()) }
+                    radius: 6.0
+                    pad: ui.Insets.xy(p.u(9.0), 0.0)
+                })
+            }) { mut v =>
+                v.on_click(all[i].2.clone())
+                say(
+                    mut v, "text", all[i].1, p, size, berth.theme.MEDIUM,
+                    berth.theme.mix(p.ink, p.soft, t),
+                )
+            }
+        }
     }
 }
 
@@ -321,7 +356,7 @@ priv fn bar(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
     }) { mut v =>
         v.row("name", ui.Box { w: .Hug, align: .Center, gap: p.u(9.0) }) { mut v =>
             mark(mut v, p)
-            say(mut v, "berth", "berth", p, 18.0, berth.theme.WIDE, p.ink)
+            say(mut v, "berth", "Berth", p, 18.0, berth.theme.WIDE, p.ink)
         }
         v.row("computers", ui.Box {
             w: .Hug
@@ -334,7 +369,7 @@ priv fn bar(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
             for x in s.sites {
                 wide.push(segment_wide(mut v, true, x.name(), x.feed.link is .Lost { .. }, p))
             }
-            glider(mut v, wide, s.at, p.u(3.0), p.u(26.0), 7.0, p.btn, p)
+            glider(mut v, wide, s.at, p.u(2.0), p.u(3.0), p.u(26.0), 7.0, p.btn, p)
             for i in 0..s.sites.len() {
                 let lost = s.sites[i].feed.link is .Lost { .. }
                 segment(
@@ -360,7 +395,7 @@ priv fn bar(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
                 wide.push(segment_wide(mut v, false, all[i].1, false, p))
                 if s.page == all[i].0 { on = i }
             }
-            glider(mut v, wide, on, 0.0, p.u(32.0), 8.0, p.panel, p)
+            glider(mut v, wide, on, p.u(2.0), 0.0, p.u(32.0), 8.0, p.panel, p)
             for i in 0..3u64 {
                 page_tab(mut v, i, all[i].1, s.page == all[i].0, p, .ToPage { page: all[i].0 })
             }
@@ -606,14 +641,8 @@ priv fn deck(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
                 let q = s.sites[site].projects[st.of]
                 let colour = p.project(s.colour(q.name))
                 let (up, n) = (q.up(), q.boxes.len())
-                let last: u64 = 0
-                for c in q.boxes {
-                    if s.sites[site].use_at(c.id) is .Some(i) {
-                        last += s.sites[site].uses[i].boxed
-                    }
-                }
                 let under = if !q.live() {
-                    if last == 0 { "" } else { "last used ${berth.words.memory(last)}" }
+                    "all $n down"
                 } else if up == n {
                     "all $n running"
                 } else {
@@ -757,16 +786,18 @@ priv fn quay(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
             }
         }
         let room = s.sites[site].room
-        if room.memory > 0 {
+        v.col("figures", ui.Box { w: .Hug, align: .End }) { mut v =>
             say(
-                mut v,
-                "free",
-                "${berth.words.tenth(room.free.to_f64() / 1073741824.0)} GB free",
-                p,
-                13.5,
-                berth.theme.REGULAR,
-                p.soft,
+                mut v, "used", "${berth.words.memory(s.sites[site].used_in_all())} used", p, 13.5,
+                berth.theme.SEMIBOLD, p.ink,
             )
+            if room.memory > 0 {
+                say(
+                    mut v, "free",
+                    "${berth.words.tenth(room.free.to_f64() / 1073741824.0)} GB free", p, 13.5,
+                    berth.theme.REGULAR, p.soft,
+                )
+            }
         }
     }
 }
@@ -800,7 +831,7 @@ priv fn side(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
                 })
             }) { mut v =>
                 say(mut v, "title", "Not connected", p, 13.5, berth.theme.SEMIBOLD, p.warn)
-                say(mut v, "why", "$why. berth keeps trying.", p, 13.5, berth.theme.REGULAR, p.soft)
+                say(mut v, "why", "$why. Berth keeps trying.", p, 13.5, berth.theme.REGULAR, p.soft)
             }
             v.spacer("under", fixed(0.0), fixed(p.u(8.0)))
         }
@@ -938,6 +969,10 @@ pub fn draw(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
             v.key(k, none, m.clone())
         }
         v.key(.Char { ch: 'g' }, ui.Mods { shift: true }, berth.app.Msg.Last)
+        // With Shift on most keyboards, though not on all.
+        for shift in [false, true] {
+            v.key(.Char { ch: '?' }, ui.Mods { shift }, berth.app.Msg.Section { s: .Keys })
+        }
         v.key(.Char { ch: 'h' }, ui.Mods { shift: true }, berth.app.Msg.Aside { by: -20 })
         v.key(.Char { ch: 'l' }, ui.Mods { shift: true }, berth.app.Msg.Aside { by: 20 })
         v.col("page", ui.Box { h: .Fill }) { mut v =>

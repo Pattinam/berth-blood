@@ -467,7 +467,7 @@ fn App.shell_in(mut s: App, i: u64, id: str) {
 
 fn App.run_in_terminal(mut s: App, folder: str, move command: Vec<str>) {
     if s.still {
-        s.say("The demo opens nothing outside berth", "", false)
+        s.say("The demo opens nothing outside Berth", "", false)
         return
     }
     s.terminal = .Some((folder.clone(), move command))
@@ -480,7 +480,7 @@ pub fn App.folder_of(s: App, i: u64, project: str) -> str {
 
 fn App.show_folder(mut s: App, path: str) {
     if s.still {
-        s.say("The demo opens nothing outside berth", "", false)
+        s.say("The demo opens nothing outside Berth", "", false)
         return
     }
     s.folder = path.clone()

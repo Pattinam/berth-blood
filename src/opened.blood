@@ -129,19 +129,34 @@ priv fn rest(
         let graphs: [(berth.app.Graph, str)] = [
             (.Processor, "Processor"), (.Memory, "Memory"), (.Network, "Network")
         ]
-        for g in graphs {
-            berth.view.chip(mut v, g.1, g.1, s.graph == g.0, 13.5, p, .ToGraph { g: g.0 })
-        }
+        let at: u64 = match s.graph { .Processor => 0, .Memory => 1, .Network => 2 }
+        berth.view.chips(
+            mut v,
+            "graphs",
+            [(g.1.clone(), g.1.clone(), berth.app.Msg.ToGraph { g: g.0 }) for g in graphs],
+            at,
+            13.5,
+            2.0,
+            p,
+        )
         berth.view.air(mut v, "air")
         let times: [(i64, str, str)] = [
             (5, "5 min", "5 m"), (15, "15 min", "15 m"), (60, "1 hour", "1 h")
         ]
-        for t in times {
-            berth.view.chip(
-                mut v, t.1, if wide > 460.0 { t.1 } else { t.2 }, s.range == t.0, 13.5, p,
-                .Range { m: t.0 },
-            )
-        }
+        let when: u64 = if s.range == 5 { 0 } else if s.range == 15 { 1 } else { 2 }
+        berth.view.chips(
+            mut v,
+            "ranges",
+            [(
+                t.1.clone(),
+                if wide > 460.0 { t.1.clone() } else { t.2.clone() },
+                berth.app.Msg.Range { m: t.0 },
+            ) for t in times],
+            when,
+            13.5,
+            2.0,
+            p,
+        )
     }
     graph(s, mut v, past, wide)
     v.rect("rule", ui.Box {
@@ -154,13 +169,22 @@ priv fn rest(
         gap: p.u(4.0)
         pad: ui.Insets { left: p.u(13.0), right: p.u(22.0), top: 0.0, bottom: 0.0 }
     }) { mut v =>
-        berth.view.chip(mut v, "logs", "Logs", tab is .Logs, 13.5, p, .ToTab { t: .Logs })
-        berth.view.chip(
-            mut v, "settings", "Settings", tab is .Settings, 13.5, p, .ToTab { t: .Settings },
-        )
+        let tabs: Vec<(str, str, berth.app.Msg)> = [
+            ("logs", "Logs", berth.app.Msg.ToTab { t: .Logs }),
+            ("settings", "Settings", berth.app.Msg.ToTab { t: .Settings }),
+        ]
         if s.sites[s.at].unit_of(c) is .Some(_) {
-            berth.view.chip(mut v, "unit", "Unit", tab is .Unit, 13.5, p, .ToTab { t: .Unit })
+            tabs.push(("unit", "Unit", berth.app.Msg.ToTab { t: .Unit }))
         }
+        berth.view.chips(
+            mut v,
+            "choices",
+            tabs,
+            match tab { .Logs => 0, .Settings => 1, .Unit => 2 },
+            13.5,
+            4.0,
+            p,
+        )
         if s.span is .Some(x) && tab is .Logs {
             v.row("span", ui.Box {
                 w: .Hug
@@ -363,7 +387,7 @@ priv fn graph(
                     }) { mut v =>
                         berth.view.say(
                             mut v, "text",
-                            "The graph begins when berth looks at a running container", p, 13.5,
+                            "The graph begins when Berth looks at a running container", p, 13.5,
                             berth.theme.REGULAR, p.faint,
                         )
                     }

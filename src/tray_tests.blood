@@ -149,7 +149,7 @@ test "the menu says what each computer does" {
         assert i.u32() == 0
     }
     assert !i.wrong && said == [
-        "Open berth", "separator", "This laptop: 0/16", "off", "at__tic: 27/30", "off", "separator",
+        "Open Berth", "separator", "This laptop: 0/16", "off", "at__tic: 27/30", "off", "separator",
         "Quit", "Control", "q"
     ]
 }
@@ -171,7 +171,7 @@ test "new words are told once" {
     i.pad(8)
     assert i.str() == "" && i.u32() == 0
     i.pad(8)
-    assert i.str() == "berth" && i.str() == "This laptop: 1/16" && !i.wrong
+    assert i.str() == "Berth" && i.str() == "This laptop: 1/16" && !i.wrong
 }
 
 test "berth knows whether anybody shows the icon" {

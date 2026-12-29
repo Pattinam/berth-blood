@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=berth (Blood)
+Name=Berth (Blood)
 GenericName=Containers
 Comment=Podman containers by project, on this computer and others
 Exec=berth-blood

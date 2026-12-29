@@ -124,6 +124,8 @@ priv fn groups(key: str) -> Vec<Group> {
 
 /// What was done to the demo's containers, volumes and images, and what is on its way.
 pub struct World {
+    /// When its first look was, in milliseconds since 1970.
+    pub begun: i64 = 0
     /// Container, its state, and since when.
     priv states: Vec<(str, berth.podman.State, i64)> = []
     /// Containers, images and volumes that were deleted.
@@ -322,6 +324,7 @@ priv fn said(nth: u64, at: i64) -> (u64, berth.podman.Said) {
 /// The first look at both computers, so many looks at the figures, and the logs.
 pub fn start(mut s: berth.app.App, looks: u64) {
     if s.now_ms == 0 { s.now_ms = s.now * 1000 }
+    s.world.begun = s.now_ms - looks.to_i64() * 2000
     for i in 0..s.sites.len() {
         let key = s.sites[i].key.clone()
         s.sites[i].feed.home = "/home/you"
@@ -336,19 +339,55 @@ pub fn start(mut s: berth.app.App, looks: u64) {
             }
         })
         let _ = s.hear(i, listing(key, s.world, s.now))
-        for t in 0..looks {
-            let _ = s.hear(i, dated(figures(key, s.world, t), s.now_ms, looks - t))
-        }
+        for t in 0..looks { let _ = s.hear(i, dated(figures(key, s.world, t), s.world.begun, t)) }
     }
     s.looks = looks
+    // Of the two that were never filled, berth has seen one before.
+    let folders = s.seen.folders.get("") ?? Map.new<str, str>()
+    if !folders.contains("greenhouse") { folders.insert("greenhouse", "/home/you/src/greenhouse") }
+    s.seen.folders.insert("", move folders)
+    before(mut s)
     s.choose_project("bakery")
 }
 
-/// Figures as of so many looks ago.
-priv fn dated(move n: berth.feed.News, now: i64, ago: u64) -> berth.feed.News {
+/// An hour that was before the demo began.
+priv fn before(mut s: berth.app.App) {
+    for i in 0..s.sites.len() {
+        let seed: f64 = 0.0
+        for j in 0..s.sites[i].uses.len() {
+            if s.sites[i].uses[j].memory == 0 || s.sites[i].uses[j].past.is_empty() { continue }
+            let first = s.sites[i].uses[j].past[0]
+            let peak = 0.62 + seed * 0.03
+            let all: Vec<berth.app.Point> = []
+            for back in 0..1750i64 {
+                let n = 1750 - back
+                let t = n.to_f64()
+                let x = std.f64.sin(
+                    t * 0.013 + seed
+                ) * 0.12 + std.f64.sin(t * 0.17 + seed * 1.7) * 0.16
+                let (far, near) = ((1.0 - t / 1750.0 - peak) / 0.022, (t - 165.0) / 34.0)
+                let hill = 9.0 * std.f64.exp(-far * far) + 7.0 * std.f64.exp(-near * near)
+                all.push(berth.app.Point {
+                    at: first.at - n * 2000
+                    cpu: std.num.max(first.cpu, 0.2) * (0.9 + x + hill).to_f32()
+                    memory: (first.memory.to_f64() * (0.94 + x * 0.2)).to_u64()
+                    came: first.came * (0.9 + x + hill * 0.4).to_f32()
+                    went: first.went * (0.9 + x + hill * 0.6).to_f32()
+                })
+            }
+            for q in s.sites[i].uses[j].past { all.push(q) }
+            s.sites[i].uses[j].past = move all
+            seed += 1.0
+        }
+    }
+}
+
+/// Figures as of that look. Each is two seconds after the last, as their work is, though the clock
+/// may not say so: or two that come close together would look like a burst.
+priv fn dated(move n: berth.feed.News, begun: i64, look: u64) -> berth.feed.News {
     match move n {
         .Figures { all } => {
-            let at = (now * 1_000_000).to_u64() - ago * 2_000_000_000
+            let at = (begun * 1_000_000).to_u64() + look * 2_000_000_000
             .Figures {
                 all: [berth.podman.Sample {
                     id: x.id.clone(), memory: x.memory, cpu: x.cpu, at, came: x.came, went: x.went
@@ -805,7 +844,7 @@ pub fn goes_on(mut s: berth.app.App) {
     s.looks += 1
     if look == 47 { s.want(0, .Start, .Project { name: "observatory" }) }
     for i in 0..s.sites.len() {
-        let _ = s.hear(i, dated(figures(s.sites[i].key, s.world, look), s.now_ms, 0))
+        let _ = s.hear(i, dated(figures(s.sites[i].key, s.world, look), s.world.begun, look))
     }
     if s.at == 0 && s.sites[0].project == "bakery" {
         let (who, l) = said(look, s.now * 1000)
