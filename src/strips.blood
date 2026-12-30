@@ -1,0 +1,178 @@
+/// The projects, and the containers beside an open one, folded into strips. What is where in them
+/// is decided in `strip.blood`.
+namespace berth.strips
+
+/// The button that folds a list, or unfolds it.
+pub fn folder(s: berth.app.App, mut v: ui.View<berth.app.Msg>, boxes: bool) {
+    let folded = if boxes { s.seen.fold_boxes } else { s.seen.fold_projects }
+    let text = "${if folded { "Unfold" } else { "Fold" }} the ${if boxes { "containers" } else { "projects" }}"
+    berth.view.tap(
+        mut v, "folder", if folded { "unfold" } else { "fold" }, 30.0, text, s.pal.sel, s.pal,
+        if boxes { .FoldBoxes } else { .FoldProjects },
+    )
+    berth.view.tip(mut v, "folder", text, if boxes { "Ctrl Shift B" } else { "Ctrl B" })
+}
+
+/// One of a strip: the first letters of its name, and its state under them.
+priv fn tile(
+    mut v: ui.View<berth.app.Msg>, i: u64, letters: str, says: str, on: bool, keys: bool,
+    p: berth.theme.Palette, move msg: berth.app.Msg, state: |mut ui.View<berth.app.Msg>| -> (),
+) {
+    v.col_ix(i, ui.Box {
+        h: berth.view.fixed(p.u(berth.app.TILE))
+        pad: ui.Insets {
+            left: p.u(5.0), right: p.u(5.0), top: 0.0, bottom: p.u(berth.app.TILE_GAP)
+        }
+    }) { mut v =>
+        let look = ui.Style {
+            bg: if on { .Some(p.sel) } else { .None }
+            hover_bg: if on { .None } else { .Some(p.hover()) }
+            radius: 8.0
+            border_w: 1.0
+            border: .Some(if on && keys { p.ghost } else { ui.Color.clear() })
+        }
+        v.col("tile", ui.Box {
+            h: .Fill, align: .Center, justify: .Center, gap: p.u(4.0), style: v.style(look)
+        }) { mut v =>
+            v.on_click(move msg)
+            v.describe_click_label(says)
+            berth.view.say(mut v, "letters", letters, p, 12.5, berth.theme.SEMIBOLD, p.ink)
+            state(mut v)
+        }
+        berth.view.tip(mut v, "tile", says, "", true)
+    }
+}
+
+/// So many of all are up: solid as far as they are, and an outline for the rest.
+priv fn part_up(
+    mut v: ui.View<berth.app.Msg>, up: u64, all: u64, moving: bool, colour: ui.Color,
+    p: berth.theme.Palette,
+) {
+    let (w, h) = (p.u(28.0), p.u(9.0))
+    let look = ui.Style {
+        bg: if moving { .Some(colour.with_alpha(0.3)) } else { .None }
+        border_w: 1.0
+        border: .Some(if up > 0 || moving { colour } else { p.ghost })
+        radius: 2.0
+    }
+    v.row("up", ui.Box {
+        w: berth.view.fixed(w), h: berth.view.fixed(h), style: v.style(look)
+    }) { mut v =>
+        if !moving && up > 0 {
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(0.0, 0.0, w * up.to_f32() / std.num.max(all, 1).to_f32(), h)
+                fill: colour
+                radius: 2.0
+            })
+        }
+    }
+}
+
+/// What is under the tiles where they do not all have room.
+priv fn foot(s: berth.app.App, mut v: ui.View<berth.app.Msg>, boxes: bool) {
+    if !s.strip_full(boxes) { return }
+    let p = s.pal
+    let below = s.strip_below(boxes)
+    let says = if below > 0 { "Show $below more" } else { "Back to the first" }
+    v.col("foot", ui.Box {
+        h: berth.view.fixed(p.u(berth.app.STRIP_FOOT)), pad: ui.Insets.xy(p.u(5.0), p.u(4.0))
+    }) { mut v =>
+        v.row("more", ui.Box {
+            h: .Fill
+            align: .Center
+            justify: .Center
+            style: v.style(ui.Style { hover_bg: .Some(p.sel), radius: 7.0 })
+        }) { mut v =>
+            v.on_click(berth.app.Msg.StripOn { boxes })
+            v.describe_click_label(says)
+            if below > 0 {
+                berth.view.say(mut v, "text", "+$below", p, 12.5, berth.theme.MEDIUM, p.soft)
+            } else {
+                berth.view.icon(mut v, "sign", "arrow-up", 14.0, p.soft, p)
+            }
+        }
+        berth.view.tip(mut v, "more", says, "", true)
+    }
+}
+
+priv fn strip(
+    mut v: ui.View<berth.app.Msg>,
+    key: str,
+    p: berth.theme.Palette,
+    body: |mut ui.View<berth.app.Msg>| -> (),
+) {
+    v.col(key, ui.Box {
+        w: berth.view.fixed(p.u(berth.app.STRIP))
+        h: .Fill
+        align: .Center
+        style: v.style(ui.Style { bg: .Some(p.panel), radius: 12.0, clip_children: true })
+    }) { mut v =>
+        v.spacer("top", berth.view.fixed(0.0), berth.view.fixed(p.u(8.0)))
+        body(mut v)
+    }
+}
+
+/// What the list tells beyond its rows is told here too.
+pub fn projects(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    let site = s.at
+    strip(mut v, "side", p) { mut v =>
+        folder(s, mut v, false)
+        v.spacer("under", berth.view.fixed(0.0), berth.view.fixed(p.u(4.0)))
+        if s.sites[site].feed.link is .Lost { why } {
+            v.row("lost", ui.Box {
+                w: berth.view.fixed(p.u(30.0))
+                h: berth.view.fixed(p.u(30.0))
+                align: .Center
+                justify: .Center
+            }) { mut v =>
+                berth.view.icon(mut v, "sign", "circle-alert", 17.0, p.warn, p)
+            }
+            berth.view.tip(mut v, "lost", "Not connected. $why. Berth keeps trying.", "", true)
+            v.spacer("under lost", berth.view.fixed(0.0), berth.view.fixed(p.u(4.0)))
+        }
+        let short = berth.app.three_letters([q.name.clone() for q in s.sites[site].projects])
+        let at = berth.app.rows_at(s.side_rows(), s.side_top, s.side_high())
+        berth.view.rows(mut v, "projects", .Side, berth.view.fixed(s.side_high()), at) { mut v, i =>
+            let q = s.sites[site].projects[i]
+            let (up, all) = (q.up(), q.boxes.len())
+            let moving = false
+            for c in q.boxes { if s.sites[site].state(c) is .Moving { moving = true } }
+            tile(
+                mut v, i, short[i], "${q.name}, $up of $all running",
+                s.sites[site].project == q.name, s.pane is .Projects, p,
+                .Project { name: q.name.clone() },
+            ) { mut v =>
+                part_up(mut v, up, all, moving, p.project(s.colour(q.name)), p)
+            }
+        }
+        foot(s, mut v, false)
+    }
+}
+
+/// The containers beside an open one.
+pub fn boxes(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    let site = s.at
+    let .Some(at) = s.sites[site].at() else { return }
+    strip(mut v, "box-strip", p) { mut v =>
+        folder(s, mut v, true)
+        v.spacer("under", berth.view.fixed(0.0), berth.view.fixed(p.u(4.0)))
+        let q = s.sites[site].projects[at]
+        let short = berth.app.three_letters(q.shorts)
+        let seen = berth.app.rows_at(s.box_rows(), s.boxes_top, s.table())
+        berth.view.rows(mut v, "boxes", .Boxes, berth.view.fixed(s.table()), seen) { mut v, i =>
+            let c = q.boxes[i]
+            tile(
+                mut v, i, short[i], "${q.shorts[i]}, ${s.state_words(c).0}",
+                s.sites[site].row == c.id, s.pane is .Boxes, p,
+                .Box { id: c.id.clone(), twice: false },
+            ) { mut v =>
+                berth.view.glyph(
+                    mut v, "box", s.sites[site].state(c), p.project(s.colour(q.name)), p,
+                )
+            }
+        }
+        foot(s, mut v, true)
+    }
+}

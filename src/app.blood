@@ -90,11 +90,36 @@ pub enum Msg {
     Back
     Aside { by: i64 }
     Wheel { list: List, dy: f32 }
+    /// The logs in the whole window, or back in their place.
+    FullLogs
+    /// Higher (1) or lower (-1) logs under the list, or as high as the list leaves room for (0).
+    LogsBy { by: i64 }
+    /// The pointer holds the line over the logs, at so many points from the window's top; or is on
+    /// it.
+    Edge { y: f32, part: Drawn }
+    OnEdge { on: bool }
+    /// The same with their scroll bar, from its own top.
+    RailAt { y: f32, part: Drawn }
+    Oldest
+    Newest
+    /// The first of the names over the logs.
+    Names { from: i64 }
+    OfferProjects
+    FoldProjects
+    FoldBoxes
+    /// To the tiles of a strip that are further down.
+    StripOn { boxes: bool }
+    /// The pointer is on a button that says what it does; it has rested there; it has left.
+    Rest { id: ui.Id, text: str, key: str, at: ui.Rect, aside: bool }
+    Rested { nth: u64 }
+    Gone { id: ui.Id }
     Site { i: u64 }
     NextSite
     Project { name: str }
     Deck { of: u64, who: i64 }
-    Box { id: str }
+    /// A click on its row; the second of a double one.
+    Box { id: str, twice: bool }
+    OpenBox { id: str }
     /// Only the logs of this container; -1: of all.
     Only { who: i64 }
     ToPage { page: Page }
@@ -462,6 +487,25 @@ pub struct App {
     pub log_top: f32 = 0.0
     /// The end of the log is on screen, and stays there.
     pub at_end: bool = true
+    /// The lines that are shown, in small, for the scroll bar.
+    pub marks: Vec<Mark> = []
+    /// So many lines came below while older ones were read.
+    pub unread: u64 = 0
+    /// What was being read when the logs were read again.
+    pub hold: Option<Hold> = .None
+    /// The logs have the whole window.
+    pub full: bool = false
+    /// Where the thumb of their scroll bar is held, from its top.
+    pub held: Option<f32> = .None
+    /// The same with the line over them, and when it was pressed last; and whether the pointer is
+    /// on it.
+    pub edge: Option<f32> = .None
+    edge_at: u64 = 0
+    pub on_edge: bool = false
+    /// The first of the names over them, if the wheel has moved those; else -1.
+    pub names: i64 = -1
+    pub tip: Option<Tip> = .None
+    last_tip: u64 = 0
     pub found_top: f32 = 0.0
 
     pub finder: bool = false
@@ -573,10 +617,12 @@ pub fn App.body(s: App) -> f32 {
 /// How wide the list of containers and the open one are, in points of the usual size. Where there
 /// is no room for both, the open container has all of it.
 pub fn App.widths(s: App) -> (f32, f32) {
-    let rest = s.w / s.pal.k - 40.0 - SIDE - 12.0
+    let rest = s.w / s.pal.k - 40.0 - s.side_wide() - 12.0
     let open = std.f32.round(rest * 0.56)
     if !s.drawer {
         (rest, 0.0)
+    } else if rest >= 760.0 && s.seen.fold_boxes {
+        (STRIP, rest - 12.0 - STRIP)
     } else if rest >= 760.0 {
         (rest - 12.0 - open, open)
     } else {
@@ -601,6 +647,7 @@ pub fn App.row_high(s: App) -> f32 { s.pal.u(if s.compact() { 33.0 } else { 43.0
 /// How high the table of containers is: all of them, unless the logs would have no room.
 pub fn App.table(s: App) -> f32 {
     let .Some(i) = s.sites[s.at].at() else { return 0.0 }
+    if s.box_strip() { return s.strip_high(true) }
     let all = s.row_high() * s.sites[s.at].projects[i].boxes.len().to_f32()
     // Beside an open container its project's volumes are under the list.
     if s.drawer {
@@ -608,12 +655,25 @@ pub fn App.table(s: App) -> f32 {
             all, std.num.max(s.body() - s.pal.u(106.0) - s.pal.u(150.0), s.pal.u(86.0)),
         )
     }
-    let least = std.num.min(all, s.pal.u(if s.compact() { 99.0 } else { 86.0 }))
-    std.num.max(std.num.min(all, s.body() - s.pal.u(78.0) - s.pal.u(28.0) - s.pal.u(132.0)), least)
+    // Where the height of the logs was chosen, the list has all the rest.
+    let rest = s.both_high() - s.pal.u(
+        if s.seen.logs is .Some(high) { std.num.max(high, LEAST) } else { LEAST }
+    )
+    std.num.max(
+        if s.seen.logs is .Some(_) { rest } else { std.num.min(all, rest) }, s.least_list(all),
+    )
 }
 
 /// The part of the logs where the lines are.
 pub fn App.log_high(s: App) -> f32 {
+    if s.fills() {
+        return std.num.max(
+            s.h - s.pal.u(
+                BAR
+            ) - s.pal.u(FULL_TOP) - s.pal.u(20.0) - s.pal.u(FULL_HEAD) - s.pal.u(10.0),
+            0.0,
+        )
+    }
     if s.drawer && s.low() { return s.pal.u(170.0) }
     if s.drawer {
         return std.num.max(
@@ -623,7 +683,7 @@ pub fn App.log_high(s: App) -> f32 {
             0.0,
         )
     }
-    std.num.max(s.body() - s.pal.u(78.0) - s.pal.u(28.0) - s.table() - s.pal.u(54.0) - 1.0, 0.0)
+    std.num.max(s.both_high() - s.table() - s.pal.u(54.0) - 1.0, 0.0)
 }
 
 pub fn App.line_high(s: App) -> f32 { s.pal.u(LOG_LINE) }
@@ -638,6 +698,7 @@ pub fn App.side_row(s: App, p: berth.projects.Project) -> f32 {
 /// The rows of the list of projects; with those that have nothing in them, and their heading.
 pub fn App.side_rows(s: App) -> Vec<f32> {
     let x = s.sites[s.at].projects.len()
+    if s.seen.fold_projects { return [s.pal.u(TILE) for _ in 0..x] }
     let out: Vec<f32> = []
     for i in 0..x { out.push(s.side_row(s.sites[s.at].projects[i])) }
     if s.prefs.empty && !s.sites[s.at].empty.is_empty() {
@@ -687,14 +748,15 @@ priv fn reveal(of: Vec<f32>, i: u64, top: f32, view: f32) -> f32 {
     if y < top { y } else if y + h > top + view { y + h - view } else { top }
 }
 
-fn App.box_rows(s: App) -> Vec<f32> {
+pub fn App.box_rows(s: App) -> Vec<f32> {
     let .Some(i) = s.sites[s.at].at() else { return [] }
-    [s.row_high() for _ in s.sites[s.at].projects[i].boxes]
+    let high = if s.box_strip() { s.pal.u(TILE) } else { s.row_high() }
+    [high for _ in s.sites[s.at].projects[i].boxes]
 }
 
 /// After anything has changed: no list stands past its end.
 fn App.settle(mut s: App) {
-    s.side_top = within(s.side_top, sum(s.side_rows()), s.body() - s.pal.u(16.0))
+    s.side_top = within(s.side_top, sum(s.side_rows()), s.side_high())
     s.boxes_top = within(s.boxes_top, sum(s.box_rows()), s.table())
     s.found_top = within(s.found_top, s.items.len().to_f32() * s.pal.u(FOUND_ROW), s.found_high())
     if !(s.page is .Projects) {
@@ -703,7 +765,10 @@ fn App.settle(mut s: App) {
         s.shelf_top = within(s.shelf_top, n.to_f32() * s.pal.u(SHELF_ROW), s.shelf_high())
     }
     let end = std.num.max(s.shown.len().to_f32() * s.line_high() - s.log_high(), 0.0)
-    s.log_top = if s.at_end { end } else { std.num.min(s.log_top, end) }
+    // Where all is seen there is no other place than the end.
+    if end <= 0.0 && s.hold is .None { s.at_end = true }
+    if s.at_end { s.follow_logs() }
+    s.log_top = if s.at_end { end } else { std.num.clamp(s.log_top, 0.0, end) }
 }
 
 // ---- news ---------------------------------------------------------------------------------------
@@ -758,12 +823,22 @@ pub fn App.hear(mut s: App, i: u64, n: berth.feed.News) -> bool {
         }
         .Said { who, all } => {
             if i != s.at || all.is_empty() { return false }
+            s.let_hold_go()
             if s.anew {
                 s.anew = false
                 s.lines = []
+                if s.hold is .None { s.unread = 0 }
             }
-            for l in all { s.line(who, l) }
+            let q = berth.words.small(s.query.value)
+            let came: u64 = 0
+            for l in all {
+                // What is read again is not new.
+                let known = if s.hold is .Some(h) { l.at <= h.last } else { false }
+                if s.line(who, l, q) && !known { came += 1 }
+            }
             s.sift()
+            s.hold_logs()
+            if !s.at_end { s.unread = std.num.min(s.unread + came, s.shown.len()) }
             true
         }
     }
@@ -953,11 +1028,14 @@ pub fn App.look_at_logs(mut s: App) {
         if of[i].1 != s.log_of[i].1 { anew = true }
     }
     if same && !anew && s.span == s.log_span { return }
-    if same && !anew && s.still {
+    if same && s.still && !of.is_empty() {
         // The demo has written all it has.
+        s.log_of = move of
         s.log_span = s.span
         return
     }
+    // One of them started again: whoever reads older lines is not taken away from them.
+    let hold: Option<Hold> = if same && s.span == s.log_span { s.held_logs() } else { .None }
     s.log_span = s.span
     if !same || s.span is .Some(_) {
         // Another project's lines are not left standing under this one's name; and nothing may
@@ -966,7 +1044,8 @@ pub fn App.look_at_logs(mut s: App) {
         s.shown = []
     }
     s.anew = true
-    s.at_end = true
+    s.hold = hold
+    s.at_end = hold is .None
     if s.only >= of.len().to_i64() { s.only = -1 }
     s.log_of = move of
     s.read_logs = true
@@ -983,11 +1062,12 @@ pub fn App.look_at_logs(mut s: App) {
             })
         }
     } }
-    s.log_top = 0.0
+    if s.at_end { s.log_top = 0.0 }
     if s.still { berth.demo.logs(mut s) }
 }
 
-pub fn App.line(mut s: App, who: u64, said: berth.podman.Said) {
+/// Takes in a line. Whether it is one of those that are shown, by the small letters of `q`.
+pub fn App.line(mut s: App, who: u64, said: berth.podman.Said, q: str) -> bool {
     let l = Line {
         at: said.at
         who
@@ -995,31 +1075,46 @@ pub fn App.line(mut s: App, who: u64, said: berth.podman.Said) {
         text: said.text.clone()
         trouble: berth.words.trouble(said.text)
     }
+    let new = s.asked_for(l, q)
     // Mostly the newest; but each container is read by itself, and their old lines mix.
     let i = s.lines.len()
     while i > 0 && s.lines[i - 1].at > l.at { i -= 1 }
     s.lines.insert(i, move l) ?? ()
     if s.lines.len() > LINES + 500 {
+        // What is read stays where it is when the oldest lines go.
+        if !s.at_end {
+            for k in 0..500u64 { if s.asked_for(s.lines[k], q) { s.log_top -= s.line_high() } }
+        }
         let rest = s.lines.view_of()[500..].to_vec()
         s.lines = move rest
     }
+    new
+}
+
+/// Whether a line is of those that were asked for.
+fn App.asked_for(s: App, l: Line, q: str) -> bool {
+    if s.only >= 0 && l.who.to_i64() != s.only { return false }
+    if s.span is .Some(x) && (l.at < x.0 || l.at > x.1) { return false }
+    q.is_empty() || berth.words.small(l.text).contains(q)
 }
 
 /// Chooses the lines to show.
 pub fn App.sift(mut s: App) {
     let q = berth.words.small(s.query.value)
     let out: Vec<u64> = []
+    let marks: Vec<Mark> = []
     for i in 0..s.lines.len() {
-        if s.only >= 0 && s.lines[i].who.to_i64() != s.only { continue }
-        if s.span is .Some(x) && (s.lines[i].at < x.0 || s.lines[i].at > x.1) { continue }
-        if !q.is_empty() && !berth.words.small(s.lines[i].text).contains(q) { continue }
+        if !s.asked_for(s.lines[i], q) { continue }
         out.push(i)
+        marks.push(Mark.of(s.lines[i]))
     }
     s.shown = move out
+    s.marks = move marks
     s.settle()
 }
 
 fn App.show_only(mut s: App, who: i64) {
+    if s.only != who { s.names = -1 }
     s.only = who
     s.at_end = true
     s.sift()
@@ -1081,6 +1176,7 @@ pub fn App.go_to(mut s: App, i: u64) {
     s.shelf_at = 0
     s.look_at_logs()
     s.follow_box()
+    s.aim()
     s.look_closely()
     s.read_stores(false)
 }
@@ -1097,11 +1193,11 @@ pub fn App.choose_project(mut s: App, name: str) {
         s.follow_box()
         s.look_at_logs()
         s.look_closely()
+        s.names = -1
+        s.aim()
     }
     if s.sites[s.at].at() is .Some(i) { s.show_stack(i) }
-    if s.sites[s.at].at() is .Some(i) {
-        s.side_top = reveal(s.side_rows(), i, s.side_top, s.body() - s.pal.u(16.0))
-    }
+    s.show_project()
 }
 
 pub fn App.choose_box(mut s: App, id: str) {
@@ -1114,8 +1210,11 @@ pub fn App.choose_box(mut s: App, id: str) {
     s.follow_box()
     s.look_at_logs()
     s.pane = .Boxes
-    if s.sites[s.at].row_at() is .Some(i) {
-        s.boxes_top = reveal(s.box_rows(), i, s.boxes_top, s.table())
+    s.show_row()
+    // Logs of one container are those of the chosen one, wherever they are shown.
+    if s.sites[s.at].row_at() is .Some(i) && (s.full || s.only >= 0 && !s.drawer)
+        && s.only != i.to_i64() {
+        s.show_only(i.to_i64())
     }
 }
 
@@ -1151,7 +1250,12 @@ priv fn near(now: u64, by: i64, n: u64) -> u64 {
 // ---- keys and presses ---------------------------------------------------------------------------
 
 /// Where the text boxes are, for the keyboard to go to: a part is named by all that it lies in.
-pub const LOG_BOX: [str; 7] = ["berth", "page", "body", "project", "logs-head", "search", "log-box"]
+pub const LOG_BOX: [str; 8] = [
+    "berth", "page", "body", "project-place", "project", "logs-head", "search", "log-box"
+]
+pub const FULL_LOG_BOX: [str; 7] = [
+    "berth", "page", "full-place", "full", "full-head", "search", "log-box"
+]
 pub const OPEN_LOG_BOX: [str; 7] = ["berth", "page", "body", "open", "tabs", "search", "log-box"]
 pub const EDIT_BOX: [str; 5] = ["berth", "unit-sheet", "place", "card", "lines"]
 pub const DETAIL_BOX: [str; 7] = ["berth", "page", "body", "open", "tabs", "search", "detail-box"]
@@ -1170,9 +1274,13 @@ priv fn place(path: [str]) -> ui.Id {
 }
 
 pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if s.hinting(msg, mut cmds) { return }
     let last_g = s.g_at
     let quiet = msg is .Ready | .Demo | .Size { .. }
-    if !quiet { s.g_at = 0 }
+    if !quiet {
+        s.g_at = 0
+        s.tip = .None
+    }
     if s.editing(msg, mut cmds) || s.filling(msg, mut cmds) {
         s.settle()
         return
@@ -1195,20 +1303,32 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.seen.window = "[$w,$h,false]"
             if s.slide > 0 { s.show_chosen() }
         }
-        .Down => if s.finder { s.find_step(1) } else { s.step(1) }
-        .Up => if s.finder { s.find_step(-1) } else { s.step(-1) }
-        .First => s.step(-100000)
-        .Last => s.step(100000)
+        .Down => if s.finder {
+            s.find_step(1)
+        } else if s.fills() {
+            s.move_logs(3.0 * s.line_high())
+        } else {
+            s.step(1)
+        }
+        .Up => if s.finder {
+            s.find_step(-1)
+        } else if s.fills() {
+            s.move_logs(-3.0 * s.line_high())
+        } else {
+            s.step(-1)
+        }
+        .First => if s.fills() { s.put_logs(0.0) } else { s.step(-100000) }
+        .Last => if s.fills() { s.follow_logs() } else { s.step(100000) }
         .G => if last_g > 0 && s.ns - last_g < 1_000_000_000 {
-            s.step(-100000)
+            if s.fills() { s.put_logs(0.0) } else { s.step(-100000) }
         } else {
             s.g_at = std.num.max(s.ns, 1)
         }
-        .Left => s.pane = .Projects
-        .Right => s.pane = .Boxes
+        .Left => if s.fills() { s.next_log(-1) } else { s.pane = .Projects }
+        .Right => if s.fills() { s.next_log(1) } else { s.pane = .Boxes }
         .Enter => if !(s.page is .Projects) {
             s.pick(s.shelf_at)
-        } else if s.pane is .Projects {
+        } else if s.fills() { } else if s.pane is .Projects {
             s.pane = .Boxes
         } else {
             s.open_box()
@@ -1240,14 +1360,51 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .Slide { to } => s.slide = to
-        // As one opens the rows move up, and the second click of a double one would meet another.
-        // `ui` counts clicks for each row by itself, so it does not tell.
-        .Box { id } => if s.ns >= s.settled {
-            if !s.drawer { s.settled = s.ns + 500_000_000 }
+        // A click says which one, and leaves everything where it is. It opens with the second. Then
+        // the rows move up, and one click too many would meet another.
+        .Box { id, twice } => if s.ns >= s.settled {
+            let open = twice && !s.drawer
+            s.choose_box(id)
+            if s.sites[s.at].row_at() is .Some(i) && s.only != i.to_i64() {
+                s.show_only(i.to_i64())
+            }
+            if open {
+                s.settled = s.ns + 500_000_000
+                s.open_box()
+            }
+        }
+        .OpenBox { id } => {
             s.choose_box(id)
             s.open_box()
         }
-        .Only { who } => s.show_only(who)
+        .Only { who } => s.show_whose(who)
+        .FullLogs => {
+            // From another page they are only seen again.
+            let back = s.full && !(s.page is .Projects)
+            s.leave_all(mut cmds)
+            s.turn_to(.Projects)
+            if !back { s.fill() }
+        }
+        .LogsBy { by } => {
+            s.leave_all(mut cmds)
+            s.step_logs(by)
+        }
+        .Edge { y, part } => s.drag_edge(y, part)
+        .RailAt { y, part } => s.drag_rail(y, part)
+        .Oldest => if s.on_logs() { s.put_logs(0.0) }
+        .Newest => if s.on_logs() { s.follow_logs() }
+        .Names { from } => s.names = from
+        .OfferProjects => s.offer_projects(mut cmds)
+        .FoldProjects => {
+            s.leave_all(mut cmds)
+            s.fold_projects()
+        }
+        .FoldBoxes => {
+            s.leave_all(mut cmds)
+            s.fold_boxes()
+        }
+        .StripOn { boxes } => s.strip_on(boxes)
+        .Rest { .. } | .Rested { .. } | .Gone { .. } | .OnEdge { .. } => {}
         .ToPage { page } => {
             s.leave_all(mut cmds)
             s.turn_to(page)
@@ -1316,6 +1473,7 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.leave_all(mut cmds)
             s.go_to(site)
             s.choose_box(id)
+            s.full = false
             s.tab = .Settings
             s.open_box()
         }
@@ -1357,7 +1515,9 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.show_build()
         }
         .StopBuild => s.stop_build()
-        .NextTab => if s.drawer {
+        .NextTab => if s.fills() {
+            s.next_project()
+        } else if s.drawer {
             s.tab = match s.tab_on() {
                 .Logs => .Settings
                 .Settings if s.chosen_unit() is .Some(_) => .Unit
@@ -1458,7 +1618,7 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if clear {
                 if !(s.page is .Projects) {
                     s.shelf_query.set("")
-                } else if s.drawer && !(s.tab_on() is .Logs) {
+                } else if s.drawer && !s.fills() && !(s.tab_on() is .Logs) {
                     s.detail_query.set("")
                 } else if !s.query.value.is_empty() {
                     s.query.set("")
@@ -1527,11 +1687,7 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     s.settle()
 }
 
-fn App.move_logs(mut s: App, dy: f32) {
-    let end = std.num.max(s.shown.len().to_f32() * s.line_high() - s.log_high(), 0.0)
-    s.log_top = std.num.clamp(s.log_top + dy, 0.0, end)
-    s.at_end = s.log_top >= end - 1.0
-}
+fn App.move_logs(mut s: App, dy: f32) { s.put_logs(s.log_top + dy) }
 
 /// Esc: closes one thing, the uppermost.
 fn App.back(mut s: App, mut cmds: ui.Cmds<Msg>) {
@@ -1548,6 +1704,8 @@ fn App.back(mut s: App, mut cmds: ui.Cmds<Msg>) {
         }
     } else if !(s.page is .Projects) {
         if s.picked.is_empty() { s.page = .Projects } else { s.picked = [] }
+    } else if s.fills() {
+        s.fill()
     } else if s.span is .Some(_) {
         s.set_span(.None)
     } else if s.drawer {
@@ -1570,6 +1728,8 @@ fn App.search_place(s: App) -> ui.Id {
         place(SETTINGS_BOX)
     } else if !(s.page is .Projects) {
         place(SHELF_BOX)
+    } else if s.fills() {
+        place(FULL_LOG_BOX)
     } else if !s.drawer {
         place(LOG_BOX)
     } else if s.tab_on() is .Unit {

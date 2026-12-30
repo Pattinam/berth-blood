@@ -125,6 +125,11 @@ pub struct Seen {
     /// Width and height of the window, and whether it filled the screen.
     @std.Json(raw)
     pub window: str = "null"
+    /// How high the logs under the list are at the usual size of text, if that was chosen.
+    pub logs: Option<f32> = .None
+    /// The projects, and the containers beside an open one, are folded into strips.
+    pub fold_projects: bool = false
+    pub fold_boxes: bool = false
 }
 
 pub fn Seen.new() -> Seen {

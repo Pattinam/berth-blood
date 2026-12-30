@@ -83,6 +83,8 @@ pub fn run(
     s.own.begun = begun
     let laid: u64 = 0
     let ready = false
+    // The pointer is one that moves a line up and down.
+    let rows = false
     while r.next(mut s, |s, mut sh| {
         // What is not named here is closed.
         if s.away { return }
@@ -110,7 +112,11 @@ pub fn run(
         laid += (std.sys.Clock.now() - from) / 1000
     }, |mut s, move m, mut cmds| {
         // Only what somebody does; the time and the sockets wait for nothing.
-        if !(m is .Ready | .Demo | .Size { .. }) && s.pressed == 0 {
+        if !(
+            m is .Ready | .Demo | .Size {
+                ..
+            } | .Rest { .. } | .Rested { .. } | .Gone { .. } | .OnEdge { .. }
+        ) && s.pressed == 0 {
             s.pressed = std.sys.Clock.now()
         }
         s.on(move m, mut cmds)
@@ -137,6 +143,13 @@ pub fn run(
             std.sys.Stdio.eprintln("first picture after ${(std.sys.Clock.now() - begun) / 1000} µs")
         }
         if berth.outside.turn(mut s, mut kids, mut asks, files) { r.invalidate(.Main) }
+        let over = s.on_edge || s.edge is .Some(_)
+        if over != rows {
+            rows = over
+            let _ = r.with_window(
+                .Main, |mut sh| { let _ = sh.set_cursor(if over { .ResizeNS } else { .Default }) },
+            )
+        }
         if !s.copy.is_empty() {
             let text = std.mem.replace(mut s.copy, "")
             let _ = r.with_window(.Main, |mut sh| { let _ = sh.clipboard_write(text) })

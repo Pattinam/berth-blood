@@ -1,0 +1,414 @@
+/// What the containers write, under their list, beside it or in the whole window; and its scroll
+/// bar. Where the lines are is decided in `logs.blood`.
+namespace berth.lines
+
+priv fn mono(p: berth.theme.Palette, ink: ui.Color) -> ui.Style {
+    ui.Style { font: berth.view.font(p, 12.0, berth.theme.MONO), color: .Some(ink) }
+}
+
+/// Gives the logs the whole window, or puts them back.
+pub fn size_button(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let (sign, text) = if s.full {
+        ("minimize", "Logs back in their place")
+    } else {
+        ("maximize", "Logs in full size")
+    }
+    berth.view.tap(mut v, "size", sign, 30.0, text, s.pal.sel, s.pal, .FullLogs)
+    berth.view.tip(mut v, "size", text, "Z")
+}
+
+/// All, or one of the containers. Of many names the chosen one is in view; the wheel moves them. In
+/// so much room.
+priv fn whose(s: berth.app.App, mut v: ui.View<berth.app.Msg>, at: u64, room: f32) {
+    let p = s.pal
+    let gap: f32 = 4.0
+    let all: Vec<(str, str, berth.app.Msg)> = [("all", "All", berth.app.Msg.Only { who: -1 })]
+    let names = s.sites[s.at].projects[at].shorts.clone()
+    for i in 0..names.len() {
+        all.push(("only ${names[i]}", names[i].clone(), berth.app.Msg.Only { who: i.to_i64() }))
+    }
+    let wide = [
+        v.measure_text(x.1, berth.view.font(p, 12.5, berth.theme.MEDIUM)) + p.u(18.0)
+        for x in all
+    ]
+    let first = s.first_name(wide, p.u(gap), room)
+    // Only what has room is drawn: more would be squeezed until it all fits. The first that is too
+    // wide is cut.
+    let end = first
+    let used: f32 = 0.0
+    while end < all.len() && used + wide[end] < room {
+        used += wide[end] + p.u(gap)
+        end += 1
+    }
+    let left = room - used
+    // The last one that is seen when the wheel is at its end.
+    let most = s.last_names(wide, p.u(gap), room).to_i64()
+    v.row("chips", ui.Box {
+        w: .Fill
+        h: berth.view.fixed(p.u(24.0))
+        align: .Center
+        style: v.style(ui.Style { clip_children: true })
+    }) { mut v =>
+        let on = s.only + 1 - first.to_i64()
+        let some = [all[i].clone() for i in first..end]
+        // Another project has a row of its own: nothing glides over from the last one.
+        berth.view.chips(
+            mut v, "of ${s.sites[s.at].projects[at].name} $first", some,
+            if on < 0 { some.len() } else { on.to_u64() }, 12.5, gap, p,
+        )
+        if end < all.len() && left > p.u(36.0) {
+            v.spacer("gap", berth.view.fixed(p.u(gap)), berth.view.fixed(0.0))
+            v.row("cut", ui.Box {
+                w: berth.view.fixed(left - 1.0)
+                h: .Fill
+                align: .Center
+                style: v.style(ui.Style {
+                    hover_bg: .Some(p.hover()), radius: 6.0, pad: ui.Insets.xy(p.u(9.0), 0.0)
+                })
+            }) { mut v =>
+                v.on_click(all[end].2.clone())
+                v.describe_click_label(all[end].1)
+                berth.view.cut(
+                    mut v, "text", all[end].1, .Fill, p, 12.5, berth.theme.MEDIUM, p.soft,
+                )
+            }
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Wheel { dx, dy, .. } => .Send(berth.app.Msg.Names {
+                from: std.num.clamp(first.to_i64() + (if dx + dy > 0.0 { 1 } else { -1 }), 0, most)
+            })
+            _ => .Pass
+        }
+    }
+}
+
+priv fn log_search(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    berth.view.search(mut v, 190.0, 30.0, p) { mut v =>
+        berth.view.field(mut v, "log-box", "Search logs", s.query, 13.5, p) { move change =>
+            berth.app.Msg.Query { change }
+        }
+    }
+}
+
+/// Under the list of the containers, in a panel so wide.
+pub fn under(s: berth.app.App, mut v: ui.View<berth.app.Msg>, at: u64, wide: f32) {
+    let p = s.pal
+    v.rect("rule", ui.Box {
+        style: v.style(ui.Style { bg: .Some(p.line) }), h: berth.view.fixed(1.0)
+    })
+    v.row("logs-head", ui.Box {
+        h: berth.view.fixed(p.u(44.0))
+        align: .Center
+        gap: p.u(12.0)
+        pad: ui.Insets { left: p.u(22.0), right: p.u(14.0), top: 0.0, bottom: 0.0 }
+    }) { mut v =>
+        berth.view.say(mut v, "logs", "Logs", p, 14.0, berth.theme.SEMIBOLD, p.ink)
+        let word = v.measure_text("Logs", berth.view.font(p, 14.0, berth.theme.SEMIBOLD))
+        whose(s, mut v, at, p.u(wide - 36.0 - 36.0 - 190.0 - 30.0) - word)
+        log_search(s, mut v)
+        size_button(s, mut v)
+    }
+    lines(s, mut v, s.sites[s.at].projects[at].shorts, s.only < 0)
+}
+
+/// The line between the list and the logs, to be dragged up and down. It lies over both.
+pub fn edge(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    v.col("edge-place", ui.Box { h: .Fill }) { mut v =>
+        v.spacer("over", berth.view.fixed(0.0), berth.view.fixed(p.u(106.0) + s.table() - p.u(5.0)))
+        v.col("edge", ui.Box {
+            h: berth.view.fixed(p.u(11.0)), align: .Center, justify: .Center
+        }) { mut v =>
+            v.rect("grip", ui.Box {
+                w: berth.view.fixed(p.u(36.0))
+                h: berth.view.fixed(p.u(4.0))
+                style: v.style(ui.Style {
+                    bg: .Some(if s.edge is .Some(_) { p.soft } else { p.faint.with_alpha(0.6) })
+                    hover_bg: .Some(p.soft)
+                    inherit_hover: true
+                    radius: 2.0
+                })
+            })
+        }
+        v.on_drag { e =>
+            let part: berth.app.Drawn = match e.kind {
+                .Start => .Begun
+                .Move => .Moved
+                _ => .Ended
+            }
+            Option<berth.app.Msg>.Some(.Edge { y: e.y, part })
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Move => .Send(berth.app.Msg.OnEdge { on: true })
+                .Leave => .Send(berth.app.Msg.OnEdge { on: false })
+                _ => .Pass
+            }
+        }
+    }
+}
+
+/// In the whole window.
+pub fn full(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    let .Some(at) = s.sites[s.at].at() else { return }
+    let name = s.sites[s.at].projects[at].name.clone()
+    v.col("full-place", ui.Box {
+        h: .Fill
+        pad: ui.Insets {
+            left: p.u(20.0), right: p.u(20.0), top: p.u(berth.app.FULL_TOP), bottom: p.u(20.0)
+        }
+    }) { mut v =>
+        v.col("full", ui.Box {
+            h: .Fill
+            style: v.style(ui.Style { bg: .Some(p.panel), radius: 12.0, clip_children: true })
+        }) { mut v =>
+            v.row("full-head", ui.Box {
+                h: berth.view.fixed(p.u(berth.app.FULL_HEAD))
+                align: .Center
+                gap: p.u(12.0)
+                pad: ui.Insets { left: p.u(14.0), right: p.u(14.0), top: 0.0, bottom: 0.0 }
+            }) { mut v =>
+                let word = std.num.min(
+                    v.measure_text(name, berth.view.font(p, 17.0, berth.theme.BOLD)) + 1.0,
+                    p.u(220.0),
+                )
+                v.row("whose", ui.Box {
+                    w: .Hug
+                    h: berth.view.fixed(p.u(32.0))
+                    align: .Center
+                    gap: p.u(6.0)
+                    style: v.style(ui.Style {
+                        hover_bg: .Some(p.sel), radius: 7.0, pad: ui.Insets.xy(p.u(8.0), 0.0)
+                    })
+                }) { mut v =>
+                    v.on_click(berth.app.Msg.OfferProjects)
+                    v.describe_click_label("Logs of $name. Another project")
+                    berth.view.cut(
+                        mut v, "name", name, berth.view.fixed(word), p, 17.0, berth.theme.BOLD,
+                        p.ink,
+                    )
+                    berth.view.icon(mut v, "more", "chevron-down", 15.0, p.soft, p)
+                }
+                let room = s.w - p.u(40.0 + 28.0 + 37.0 + 36.0 + 190.0 + 30.0) - word
+                let span = berth.opened.span_words(s)
+                if !span.is_empty() { room -= berth.view.chip_wide(mut v, span, p) + p.u(12.0) }
+                whose(s, mut v, at, room)
+                if !span.is_empty() { berth.opened.span_chip(mut v, span, p) }
+                log_search(s, mut v)
+                size_button(s, mut v)
+            }
+            lines(s, mut v, s.sites[s.at].projects[at].shorts, s.only < 0)
+        }
+    }
+}
+
+/// The lines that are chosen; `named`: with the names of those who wrote them.
+pub fn lines(s: berth.app.App, mut v: ui.View<berth.app.Msg>, names: Vec<str>, named: bool) {
+    let p = s.pal
+    let line = s.line_high()
+    let first = (s.log_top / line).to_u64()
+    let count = s.shown.len()
+    let end = std.num.min(first + (s.log_high() / line).to_u64() + 2, count)
+    let seen = ui.ListAt {
+        first: std.num.min(first, end)
+        end
+        anchor: std.num.min(first, end)
+        top: first.to_f32() * line - s.log_top
+        sticky: .None
+        count
+    }
+    let longest: u64 = 0
+    for x in names { longest = std.num.max(longest, berth.words.letters(x)) }
+    let who = p.u(std.num.min(longest, 18).to_f32() * 7.3 + 18.0)
+    let (faint, soft, ink, warn) = (
+        v.style(mono(p, p.faint)),
+        v.style(mono(p, p.soft)),
+        v.style(mono(p, p.ink)),
+        v.style(mono(p, p.warn)),
+    )
+    if count == 0 && s.sites[s.at].feed.link is .Up {
+        let words = if !s.lines.is_empty() && !s.query.value.is_empty() {
+            "No line has that"
+        } else if s.span is .Some(_) {
+            "Nothing written then"
+        } else {
+            "Nothing written yet"
+        }
+        v.row("none", ui.Box { h: .Fill, pad: ui.Insets.xy(p.u(22.0), p.u(2.0)) }) { mut v =>
+            berth.view.say(mut v, "text", words, p, 13.5, berth.theme.REGULAR, p.faint)
+        }
+    } else {
+        v.row("lines-place", ui.Box { h: .Fill }) { mut v =>
+            v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                berth.view.rows(mut v, "lines", .Logs, .Fill, seen) { mut v, i =>
+                    let l = s.lines[s.shown[i]]
+                    v.row_ix(i, ui.Box {
+                        h: berth.view.fixed(line)
+                        align: .Center
+                        style: v.style(ui.Style {
+                            hover_bg: .Some(p.hover())
+                            pad: ui.Insets { left: p.u(22.0), right: 0.0, top: 0.0, bottom: 0.0 }
+                        })
+                    }) { mut v =>
+                        v.on_click(berth.app.Msg.Copy { text: l.text.clone() })
+                        let h = berth.view.fixed(p.u(17.0))
+                        v.text_box("when", l.when, berth.view.fixed(p.u(100.0)), h, faint)
+                        if named {
+                            v.text_box(
+                                "who", if l.who < names.len() { names[l.who].clone() } else { "" },
+                                berth.view.fixed(who), h, soft,
+                            )
+                        }
+                        v.text_box(
+                            "text", from(l.text, s.aside), .Fill, h,
+                            if l.trouble { warn } else { ink },
+                        )
+                    }
+                }
+                ends(s, mut v)
+            }
+            rail(s, mut v)
+        }
+    }
+    v.spacer("foot", berth.view.fixed(0.0), berth.view.fixed(p.u(10.0)))
+}
+
+/// The buttons to the oldest and to the newest line, where there is a way to go.
+priv fn ends(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    let (above, below) = s.more_logs()
+    if !above && !below { return }
+    v.col("ends-place", ui.Box {
+        h: .Fill
+        align: .End
+        justify: .End
+        pad: ui.Insets { left: 0.0, right: p.u(8.0), top: 0.0, bottom: p.u(4.0) }
+    }) { mut v =>
+        v.row("ends", ui.Box { w: .Hug, gap: p.u(6.0) }) { mut v =>
+            if above {
+                end_button(
+                    mut v, "oldest", "arrow-up", "", "To the oldest line", "Ctrl Home", p, .Oldest,
+                )
+            }
+            if below {
+                let new = if s.unread > 0 { "${s.unread} new" } else { "" }
+                end_button(
+                    mut v,
+                    "newest",
+                    "arrow-down",
+                    new,
+                    if new.is_empty() { "To the newest line" } else { "To the newest line, $new" },
+                    "Ctrl End",
+                    p,
+                    .Newest,
+                )
+            }
+        }
+    }
+}
+
+priv fn end_button(
+    mut v: ui.View<berth.app.Msg>, key: str, sign: str, text: str, name: str, hint: str,
+    p: berth.theme.Palette, move msg: berth.app.Msg,
+) {
+    let look = ui.Style {
+        bg: .Some(p.raise)
+        hover_bg: .Some(p.sel)
+        border_w: 1.0
+        border: .Some(p.line)
+        radius: 7.0
+        pad: ui.Insets.xy(if text.is_empty() { 0.0 } else { p.u(8.0) }, 0.0)
+    }
+    v.row(key, ui.Box {
+        w: if text.is_empty() { berth.view.fixed(p.u(26.0)) } else { .Hug }
+        h: berth.view.fixed(p.u(26.0))
+        align: .Center
+        justify: .Center
+        gap: p.u(5.0)
+        style: v.style(look)
+    }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(name)
+        berth.view.icon(mut v, "sign", sign, 14.0, p.soft, p)
+        if !text.is_empty() {
+            berth.view.say(mut v, "text", text, p, 12.0, berth.theme.MEDIUM, p.ink)
+        }
+    }
+    berth.view.tip(mut v, key, name, hint)
+}
+
+/// The scroll bar: every line in small, and over them what is seen of them.
+priv fn rail(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    let wide = p.u(berth.app.RAIL)
+    let .Some(r) = s.rail() else {
+        v.spacer("no rail", berth.view.fixed(wide + p.u(6.0)), berth.view.fixed(0.0))
+        return
+    }
+    v.col("rail", ui.Box { w: berth.view.fixed(wide), h: .Fill }) { mut v =>
+        // One row is 2 of 3 points; a line has one of its own as long as there is room.
+        let rows = std.num.min(s.marks.len(), (r.seen / 3.0).to_u64())
+        let small = berth.app.in_small(s.marks, rows)
+        let (pale, warn) = (p.faint.with_alpha(0.5), p.warn)
+        for i in 0..small.len() {
+            let y = std.f32.round(i.to_f32() * r.seen / rows.to_f32())
+            let (long, trouble) = small[i]
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(1.0, y, (wide - 2.0) * long, 2.0), fill: pale
+            })
+            // One among many is seen too.
+            if trouble > 0.0 {
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(1.0, y, (wide - 2.0) * (0.4 + 0.6 * trouble), 2.0), fill: warn
+                })
+            }
+        }
+        let (top, high) = r.thumb()
+        v.spacer("over", berth.view.fixed(0.0), berth.view.fixed(top))
+        let held = s.held is .Some(_)
+        v.rect("thumb", ui.Box {
+            w: .Fill
+            h: berth.view.fixed(high)
+            style: v.style(ui.Style {
+                bg: .Some(p.ink.with_alpha(if held { 0.30 } else { 0.16 }))
+                hover_bg: .Some(p.ink.with_alpha(if held { 0.30 } else { 0.24 }))
+                inherit_hover: true
+                radius: 3.0
+            })
+        })
+    }
+    v.on_drag { e =>
+        let part: berth.app.Drawn = match e.kind { .Start => .Begun, .Move => .Moved, _ => .Ended }
+        Option<berth.app.Msg>.Some(.RailAt { y: e.y - e.rect.y, part })
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Wheel { dy, .. } => .Send(berth.app.Msg.Wheel { list: .Logs, dy })
+            _ => .Pass
+        }
+    }
+    v.spacer("beside rail", berth.view.fixed(p.u(6.0)), berth.view.fixed(0.0))
+}
+
+/// The text without its first letters, for reading long lines sideways; no more of it than any
+/// window is wide.
+pub fn from(text: str, letters: u64) -> str {
+    let n: u64 = 0
+    let start = text.len()
+    let end = text.len()
+    for i in 0..text.len() {
+        // The later bytes of a letter are 10xxxxxx.
+        if text.byte(i) & 0xC0u8 == 0x80u8 { continue }
+        if n == letters { start = i }
+        if n == letters + 600 {
+            end = i
+            break
+        }
+        n += 1
+    }
+    text[start..end].clone()
+}

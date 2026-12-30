@@ -66,6 +66,7 @@ pub fn App.open_box(mut s: App) {
     s.follow_box()
     s.look_closely()
     s.show_only(s.only)
+    s.show_row()
 }
 
 pub fn App.close_box(mut s: App) {
@@ -74,6 +75,7 @@ pub fn App.close_box(mut s: App) {
     s.revealed = []
     s.set_span(.None)
     s.show_only(-1)
+    s.show_row()
 }
 
 /// The open container is the chosen one, and its logs are its own.
@@ -83,6 +85,7 @@ fn App.follow_box(mut s: App) {
     s.drawer = row >= 0
     if s.only != row {
         s.only = row
+        s.names = -1
         s.span = .None
         s.revealed = []
         s.at_end = true

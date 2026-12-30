@@ -34,3 +34,17 @@ test "what the version in Rust has seen can be read" {
     assert std.json.encode(s).contains("\"window\":[1280.0,820.0,false]")
     let _ = std.json.decode<berth.prefs.Seen>("{}")?
 }
+
+test "the height of the logs and the strips are kept" {
+    let s = berth.prefs.Seen.new()
+    assert s.logs is .None && std.json.encode(s).contains("\"logs\":null")
+    s.logs = .Some(212.5)
+    s.fold_projects = true
+    let back = std.json.decode<berth.prefs.Seen>(std.json.encode(s))?
+    assert back.logs == .Some(212.5) && back.fold_projects && !back.fold_boxes
+    // As the version in Rust writes them.
+    let rust = std.json.decode<berth.prefs.Seen>(
+        r#"{"colours":{},"logs":null,"fold_projects":false,"fold_boxes":true}"#
+    )?
+    assert rust.logs is .None && rust.fold_boxes
+}

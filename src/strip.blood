@@ -1,0 +1,210 @@
+/// The strips into which the projects and the containers beside an open one fold, and the words
+/// beside a button that has only an icon. As in Rust (`src/side.rs`, `src/hint.rs`); drawn in
+/// `strips.blood`.
+namespace berth.app
+
+/// How wide a strip is, and how high one of its tiles with the air under it.
+pub const STRIP: f32 = 56.0
+pub const TILE: f32 = 45.0
+/// The air under a tile.
+pub const TILE_GAP: f32 = 2.0
+/// The button that folds, with the air around it, and the sign of a lost link.
+pub const STRIP_HEAD: f32 = 42.0
+pub const STRIP_LOST: f32 = 34.0
+/// What says how many are below.
+pub const STRIP_FOOT: f32 = 34.0
+/// Over the unfolded list of projects, and the air around its rows.
+pub const SIDE_HEAD: f32 = 38.0
+
+/// The projects and containers are on screen, as lists or strips.
+pub fn App.on_lists(s: App) -> bool { s.page is .Projects && !s.fills() }
+
+pub fn App.side_wide(s: App) -> f32 { if s.seen.fold_projects { STRIP } else { SIDE } }
+
+/// The containers are beside an open one, as a list or a strip.
+pub fn App.beside(s: App) -> bool { s.drawer && s.widths().0 > 0.0 }
+pub fn App.box_strip(s: App) -> bool { s.seen.fold_boxes && s.beside() }
+
+fn App.fold_projects(mut s: App) {
+    if !s.on_lists() { return }
+    s.seen.fold_projects = !s.seen.fold_projects
+    s.side_top = 0.0
+    s.show_project()
+    s.show_chosen()
+    s.keep_seen = true
+}
+
+fn App.fold_boxes(mut s: App) {
+    if !s.on_lists() || !s.beside() { return }
+    s.seen.fold_boxes = !s.seen.fold_boxes
+    s.boxes_top = 0.0
+    s.show_row()
+    s.keep_seen = true
+}
+
+fn App.show_project(mut s: App) {
+    if s.sites[s.at].at() is .Some(i) {
+        s.side_top = reveal(s.side_rows(), i, s.side_top, s.side_high())
+    }
+}
+
+/// So many tiles need more room than there is.
+priv fn too_many(s: App, n: u64, room: f32) -> bool {
+    n.to_f32() * s.pal.u(TILE) - s.pal.u(TILE_GAP) > room + 1.0
+}
+
+/// The room for the tiles of a strip, without its foot.
+priv fn strip_room(s: App, boxes: bool) -> f32 {
+    let lost = !boxes && s.sites[s.at].feed.link is .Lost { .. }
+    std.num.max(
+        s.body() - s.pal.u(STRIP_HEAD) - (if lost { s.pal.u(STRIP_LOST) } else { 0.0 }), 0.0,
+    )
+}
+
+priv fn tiles(s: App, boxes: bool) -> u64 {
+    if !boxes { return s.sites[s.at].projects.len() }
+    if s.sites[s.at].at() is .Some(i) { s.sites[s.at].projects[i].boxes.len() } else { 0 }
+}
+
+/// There are more tiles than there is room for.
+pub fn App.strip_full(s: App, boxes: bool) -> bool {
+    too_many(s, tiles(s, boxes), strip_room(s, boxes))
+}
+
+/// So much of the tiles is seen at once.
+pub fn App.strip_high(s: App, boxes: bool) -> f32 {
+    std.num.max(
+        strip_room(s, boxes) - (if s.strip_full(boxes) { s.pal.u(STRIP_FOOT) } else { 0.0 }), 0.0,
+    )
+}
+
+/// So many tiles are further down.
+pub fn App.strip_below(s: App, boxes: bool) -> u64 {
+    if !s.strip_full(boxes) { return 0 }
+    let end = (if boxes { s.boxes_top } else { s.side_top }) + s.strip_high(boxes) + 1.0
+    let n: u64 = 0
+    for i in 0..tiles(s, boxes) {
+        if (i + 1).to_f32() * s.pal.u(TILE) - s.pal.u(TILE_GAP) > end { n += 1 }
+    }
+    n
+}
+
+/// A page further down; from the end back to the first.
+fn App.strip_on(mut s: App, boxes: bool) {
+    let page = std.num.max(s.strip_high(boxes) - s.pal.u(TILE), s.pal.u(TILE))
+    let to = if s.strip_below(boxes) > 0 {
+        (if boxes { s.boxes_top } else { s.side_top }) + page
+    } else {
+        0.0
+    }
+    if boxes { s.boxes_top = to } else { s.side_top = to }
+}
+
+/// How much of the list of projects is seen at once.
+pub fn App.side_high(s: App) -> f32 {
+    if s.seen.fold_projects {
+        s.strip_high(false)
+    } else {
+        std.num.max(s.body() - s.pal.u(SIDE_HEAD) - s.pal.u(12.0), 0.0)
+    }
+}
+
+/// The letters of a text, each by itself.
+priv fn chars(of: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 1..of.len() + 1 {
+        // The later bytes of a letter are 10xxxxxx.
+        if i < of.len() && of.byte(i) & 0xC0u8 == 0x80u8 { continue }
+        out.push(of[from..i].clone())
+        from = i
+    }
+    out
+}
+
+/// Three letters for each name: its first ones, or where others begin alike its first and its last
+/// two.
+pub fn three_letters(names: Vec<str>) -> Vec<str> {
+    let all = [if n.is_empty() { Vec<str>.new() } else { chars(n) } for n in names]
+    let start = [std.text.join(c[..std.num.min(c.len(), 3)].to_vec(), "") for c in all]
+    let out: Vec<str> = []
+    for i in 0..names.len() {
+        let alike = false
+        for j in 0..names.len() { if names[j] != names[i] && start[j] == start[i] { alike = true } }
+        let n = all[i].len()
+        out.push(
+            if n > 3 && alike {
+                "${all[i][0]}${all[i][n - 2]}${all[i][n - 1]}"
+            } else {
+                start[i].clone()
+            }
+        )
+    }
+    out
+}
+
+// ---- what a button with only an icon does -------------------------------------------------------
+
+/// What is said beside the button on which the pointer rests.
+pub struct Tip {
+    pub id: ui.Id
+    pub text: str
+    pub key: str
+    /// Where the button is.
+    pub at: ui.Rect
+    /// At its right, where others are under it.
+    pub aside: bool
+    /// The pointer has rested long enough.
+    pub shown: bool = false
+    nth: u64 = 0
+}
+
+/// So long the pointer rests before the words come: who only passes by sees none.
+const REST: i64 = 300
+
+/// Whether that was all: a pointer that only moves changes nothing else.
+fn App.hinting(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    match msg {
+        .Rest { id, text, key, at, aside } => {
+            if s.tip is .Some(t) && t.id == id && t.text == text && t.key == key {
+                if t.at != at {
+                    s.tip = .Some(Tip {
+                        id
+                        text: text.clone()
+                        key: key.clone()
+                        at
+                        aside
+                        shown: t.shown
+                        nth: t.nth
+                    })
+                }
+                return true
+            }
+            s.last_tip += 1
+            s.tip = .Some(Tip {
+                id, text: text.clone(), key: key.clone(), at, aside, nth: s.last_tip
+            })
+            cmds.after(std.time.millis(REST), .Rested { nth: s.last_tip })
+        }
+        .Rested { nth } => {
+            let now = std.mem.replace(mut s.tip, .None)
+            if move now is .Some(t) {
+                if t.nth == nth { t.shown = true }
+                s.tip = .Some(move t)
+            }
+        }
+        .Gone { id } => if s.tip is .Some(t) && t.id == id { s.tip = .None }
+        .OnEdge { on } => s.on_edge = on
+        _ => return false
+    }
+    true
+}
+
+/// The keys mean the chosen container, and not its project.
+pub fn App.on_box(s: App) -> bool { s.pane is .Boxes && s.sites[s.at].row_at() is .Some(_) }
+
+/// The key that does this with the container, if the cursor is on it.
+pub fn App.key_of(s: App, c: berth.podman.Container, what: berth.act.What) -> str {
+    // A paused one goes on with S, and does not stop.
+    if !s.on_box() || c.state is .Paused && what is .Stop { "" } else { what.key() }
+}

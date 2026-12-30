@@ -334,6 +334,56 @@ fn App.commands(s: App, typed: str) -> Vec<Item> {
         out.push(Item { name: "Stop fetching images", icon: "x", go: .StopFetching })
     }
     out.push(Item { name: "Search the logs", icon: "search", key: "/", go: .SearchLogs })
+    if s.fills() {
+        out.push(Item {
+            name: "Logs back in their place", icon: "minimize", key: "Z", go: .FullLogs
+        })
+    } else if s.sites[s.at].at() is .Some(_) {
+        out.push(Item { name: "Logs in full size", icon: "maximize", key: "Z", go: .FullLogs })
+    }
+    if s.on_lists() {
+        out.push(
+            if s.seen.fold_projects {
+                Item {
+                    name: "Unfold the projects", icon: "unfold", key: "Ctrl B", go: .FoldProjects
+                }
+            } else {
+                Item { name: "Fold the projects", icon: "fold", key: "Ctrl B", go: .FoldProjects }
+            }
+        )
+        if s.beside() {
+            out.push(
+                if s.seen.fold_boxes {
+                    Item {
+                        name: "Unfold the containers"
+                        icon: "unfold"
+                        key: "Ctrl Shift B"
+                        go: .FoldBoxes
+                    }
+                } else {
+                    Item {
+                        name: "Fold the containers"
+                        icon: "fold"
+                        key: "Ctrl Shift B"
+                        go: .FoldBoxes
+                    }
+                }
+            )
+        }
+    }
+    if s.under_list() {
+        out.push(Item {
+            name: "Higher logs", icon: "arrow-up", key: "Shift K", go: .LogsBy { by: 1 }
+        })
+        out.push(Item {
+            name: "Lower logs", icon: "arrow-down", key: "Shift J", go: .LogsBy { by: -1 }
+        })
+        if s.seen.logs is .Some(_) {
+            out.push(Item {
+                name: "Logs of the usual height", icon: "list", key: "0", go: .LogsBy { by: 0 }
+            })
+        }
+    }
     if !(s.prefs.mode is .Dark) {
         out.push(Item { name: "Dark theme", icon: "moon", go: .Set { to: .Mode { v: .Dark } } })
     }

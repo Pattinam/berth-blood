@@ -55,15 +55,17 @@ test "a container opens beside the list and the keys go on" {
     assert d.project() == "printer"
 }
 
-test "a click opens a container" {
+test "a double click opens a container" {
     let d = berth.app_tests.Desk.new()
-    d.send(.Box { id: d.s.sites[0].projects[0].boxes[2].id.clone() })
+    d.send(.Box { id: d.s.sites[0].projects[0].boxes[2].id.clone(), twice: false })
+    assert !d.s.drawer && d.s.only == 2
+    d.send(.Box { id: d.s.sites[0].projects[0].boxes[2].id.clone(), twice: true })
     assert d.s.drawer && d.s.only == 2
-    // The second click of a double one meets another row, for they have moved.
-    d.send(.Box { id: d.s.sites[0].projects[0].boxes[4].id.clone() })
+    // One click too many meets another row, for they have moved.
+    d.send(.Box { id: d.s.sites[0].projects[0].boxes[4].id.clone(), twice: false })
     assert d.s.only == 2
     d.s.ns += 600_000_000
-    d.send(.Box { id: d.s.sites[0].projects[0].boxes[1].id.clone() })
+    d.send(.Box { id: d.s.sites[0].projects[0].boxes[1].id.clone(), twice: false })
     assert d.s.drawer && d.s.only == 1
 }
 

@@ -39,7 +39,7 @@ pub fn Desk.put(mut d: Desk, ev: ui.Input) {
 /// `j`, `shift-g`, `ctrl-p`, `enter`, with spaces between.
 pub fn Desk.press(mut d: Desk, keys: str) {
     for k in keys.split(" ") {
-        let mods = ui.Mods { cmd: k.starts_with("ctrl-"), shift: k.starts_with("shift-") }
+        let mods = ui.Mods { cmd: k.starts_with("ctrl-"), shift: k.contains("shift-") }
         let name = k.replace("ctrl-", "").replace("shift-", "")
         let key: ui.KeyIn = match name {
             "enter" => .Enter
@@ -167,7 +167,7 @@ test "a press on the deck, on a row and on a project finds them" {
     // The second stack's first container.
     d.click(400.0, 205.0)
     assert d.project() == "printer" && d.s.pane == .Boxes
-    d.click(120.0, 285.0)
+    d.click(120.0, 320.0)
     assert d.project() == "bakery" && d.s.pane == .Projects
     d.click(500.0, 460.0)
     assert d.row() == 2 && d.s.pane == .Boxes

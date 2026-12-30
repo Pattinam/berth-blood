@@ -448,6 +448,7 @@ pub fn notice(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
                 }
             }
             berth.view.tap(mut v, "close", "x", 28.0, "Close", p.sel, p, .CloseNotice)
+            berth.view.tip(mut v, "close", "Close", "")
         }
     }
 }
@@ -505,6 +506,7 @@ priv fn far_card(
                 }
             }
             berth.view.tap(mut v, "stop", "x", 28.0, "Stop", p.sel, p, move stop)
+            berth.view.tip(mut v, "stop", "Stop", "")
         }
     }
 }
@@ -635,14 +637,22 @@ priv const HANDLES: (str, str, str) = ("Threads and open files", "", "handles de
 priv const ADD: (str, str, str) = ("", "", "computers add a computer ssh host machine")
 
 /// The keys as the settings list them.
-priv const KEYS: [(str, str, str); 35] = [
+priv const KEYS: [(str, str, str); 43] = [
     ("Move up and down", "J", "K"), ("Projects, containers", "H", "L"),
     ("First, last", "G G", "Shift G"),
     ("Start or stop what is chosen", "S", ""), ("Restart it", "R", ""),
     ("Pause it, or let it go on", "P", ""),
     ("Delete it, after a question", "D", ""), ("Everything that can be done with it", ".", ""),
     ("Undo, while Berth offers it", "U", ""),
-    ("Open the container", "Enter", ""), ("Its logs, its settings, its unit", "Tab", ""),
+    ("Open the container beside the list", "Enter", ""), ("Logs in full size, and back", "Z", ""),
+    ("There: another container, another project", "H L", "Tab"),
+    ("Higher or lower logs, under the list", "Shift K", "Shift J"),
+    ("There: the usual height", "0", ""),
+    ("Oldest and newest line of the logs", "Ctrl Home", "Ctrl End"),
+    ("A page of the logs up or down", "Page Up", "Page Down"),
+    ("Fold the projects into a strip, and back", "Ctrl B", ""),
+    ("The same with the containers beside an open one", "Ctrl Shift B", ""),
+    ("Its logs, its settings, its unit", "Tab", ""),
     ("Show what is secret in its settings", "V", ""),
     ("An earlier or later stretch of its graph", "[", "]"), ("Shell in the container", "T", ""),
     ("Its unit file, to change it", "E", ""), ("Folder of the project", "F", ""),

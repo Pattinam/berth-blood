@@ -4,7 +4,7 @@ and curves with one control point, and berth's icons are nothing else once their
 
     tools/icons-to-blood.py        # needs fontTools (Debian: python3-fonttools)
 """
-import pathlib
+import pathlib, textwrap
 import re
 
 from fontTools.cu2qu import curve_to_quadratic
@@ -67,20 +67,23 @@ for f in sorted((HERE / "assets/icons").glob("*.svg")):
     numbers += [round(v, 2) for s in pen.all for v in s]
     starts.append(len(numbers) // 6)
 
+
+def listed(words):
+    return textwrap.wrap(", ".join(words), 100, initial_indent="    ", subsequent_indent="    ",
+                         break_on_hyphens=False, break_long_words=False)
+
+
 out = [
     "/// Written by tools/icons-to-blood.py from assets/icons (the with icons set, MIT). Do not edit.",
     "namespace berth.icons",
     "",
-    f"pub const NAMES: [str; {len(names)}] = [" + ", ".join(f'"{n}"' for n in names) + "]",
+    f"pub const NAMES: [str; {len(names)}] = [", *listed(f'"{n}"' for n in names), "]",
     "",
     "/// Where the strokes of each icon begin.",
-    f"pub const STARTS: [u64; {len(starts)}] = [" + ", ".join(map(str, starts)) + "]",
+    f"pub const STARTS: [u64; {len(starts)}] = [", *listed(map(str, starts)), "]",
     "",
     "/// x0 y0, the control point, x1 y1, in a square of 24.",
-    f"pub const STROKES: [f32; {len(numbers)}] = [",
+    f"pub const STROKES: [f32; {len(numbers)}] = [", *listed(repr(float(v)) for v in numbers), "]",
 ]
-for i in range(0, len(numbers), 18):
-    out.append("    " + ", ".join(repr(float(v)) for v in numbers[i:i + 18]) + ",")
-out.append("]")
 (HERE / "src/icons.blood").write_text("\n".join(out) + "\n")
 print(f"{len(names)} icons, {starts[-1]} strokes")

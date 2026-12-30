@@ -458,7 +458,7 @@ pub fn App.chosen(s: App) -> Option<berth.podman.Container> {
 
 fn App.shell(mut s: App) {
     if !(s.page is .Projects) { return }
-    if s.chosen() is .Some(c) && c.state is .Running { s.shell_in(s.at, c.id.clone()) }
+    if s.chosen() is .Some(c) && c.state is .Running { s.shell_in(s.at, c.id) }
 }
 
 fn App.shell_in(mut s: App, i: u64, id: str) {

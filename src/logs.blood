@@ -1,0 +1,373 @@
+/// Where the logs are and how much of them is seen: under the list, beside it, or in the whole
+/// window. Their scroll bar is a small picture of all lines. As in Rust (`src/logs.rs`); drawn in
+/// `lines.blood`.
+namespace berth.app
+
+/// How wide the scroll bar is, and the least height of its thumb.
+pub const RAIL: f32 = 12.0
+const THUMB: f32 = 18.0
+/// A line of so many letters is as wide as the scroll bar.
+const WHOLE: f32 = 160.0
+/// The least height of the logs under the list, and how much a key adds to it.
+const LEAST: f32 = 132.0
+const HIGHER: f32 = 40.0
+/// The row over the logs in full size, and the air above it.
+pub const FULL_HEAD: f32 = 50.0
+pub const FULL_TOP: f32 = 4.0
+/// What is above the list of containers in its panel: the project's name, and the names of the
+/// columns.
+const OVER_LIST: f32 = 106.0
+
+/// A line as the scroll bar shows it.
+@derive(Copy, Eq)
+pub struct Mark {
+    /// Its length, 0..1; short ones are told apart better than long ones.
+    pub long: f32
+    pub trouble: bool
+}
+
+fn Mark.of(l: Line) -> Mark {
+    Mark {
+        long: std.num.clamp(std.f32.sqrt(l.text.len().to_f32() / WHOLE), 0.15, 1.0)
+        trouble: l.trouble
+    }
+}
+
+/// The marks in so many rows: how long the lines of each are, and how many of them are trouble,
+/// 0..1.
+pub fn in_small(marks: Vec<Mark>, rows: u64) -> Vec<(f32, f32)> {
+    let n = marks.len()
+    let out: Vec<(f32, f32)> = []
+    for r in 0..rows {
+        let from = r * n / rows
+        let to = std.num.min(std.num.max((r + 1) * n / rows, from + 1), n)
+        let (long, trouble) = (0.0f32, 0.0f32)
+        for i in from..to {
+            long += marks[i].long
+            if marks[i].trouble { trouble += 1.0 }
+        }
+        let of = std.num.max(to - from, 1).to_f32()
+        out.push((long / of, trouble / of))
+    }
+    out
+}
+
+/// What was being read when the logs were read again, for their lines come back one by one.
+@derive(Copy)
+pub struct Hold {
+    /// The time of the first line that was seen, and of the last one there was.
+    first: i64
+    last: i64
+    /// So much of the first one is above.
+    above: f32
+    until: u64
+}
+
+/// So long the old lines may take to come back, in nanoseconds.
+const RETURN: u64 = 2_000_000_000
+
+/// Where the lines are in their scroll bar.
+@derive(Copy)
+pub struct Rail {
+    /// How high the lines are, all together, and how much of that is seen.
+    pub all: f32
+    pub seen: f32
+    /// How far down the first one is that is seen.
+    pub at: f32
+    least: f32
+}
+
+pub fn Rail.new(all: f32, seen: f32, at: f32, least: f32) -> Rail { Rail { all, seen, at, least } }
+
+fn Rail.most(r: Rail) -> f32 { r.all - r.seen }
+
+/// Top and height of the thumb.
+pub fn Rail.thumb(r: Rail) -> (f32, f32) {
+    let high = std.num.min(std.num.max(r.seen * r.seen / r.all, r.least), r.seen)
+    (r.at / r.most() * (r.seen - high), high)
+}
+
+/// How far down the lines are when the thumb's top is there.
+pub fn Rail.held_at(r: Rail, top: f32) -> f32 {
+    let way = r.seen - r.thumb().1
+    if way <= 0.0 { 0.0 } else { std.num.clamp(top / way, 0.0, 1.0) * r.most() }
+}
+
+/// The same when the line that is drawn there is in the middle.
+pub fn Rail.around(r: Rail, y: f32) -> f32 {
+    std.num.clamp(y / r.seen * r.all - r.seen / 2.0, 0.0, r.most())
+}
+
+// ---- where they are -----------------------------------------------------------------------------
+
+/// The logs have the whole window now.
+pub fn App.fills(s: App) -> bool { s.full && s.page is .Projects && s.sites[s.at].at() is .Some(_) }
+
+/// Logs are on screen, and not the settings of a container.
+pub fn App.on_logs(s: App) -> bool {
+    s.page is .Projects && !s.settings && (s.fills() || !s.drawer || s.tab_on() is .Logs)
+}
+
+/// The logs in the whole window, or back in their place.
+fn App.fill(mut s: App) {
+    if !(s.page is .Projects) || s.sites[s.at].at() is .None { return }
+    s.full = !s.full
+    s.held = .None
+    s.edge = .None
+    s.aim()
+    s.show_row()
+}
+
+/// In full size the lists are not seen: what the keys mean is what the logs are of.
+fn App.aim(mut s: App) {
+    if !s.full { return }
+    let id = s.box_of(s.only)
+    s.pane = if id.is_empty() { .Projects } else { .Boxes }
+    if !id.is_empty() { s.sites[s.at].row = id }
+}
+
+/// The id of a container of this project, by its place; empty for -1.
+fn App.box_of(s: App, who: i64) -> str {
+    if who < 0 { return "" }
+    let .Some(i) = s.sites[s.at].at() else { return "" }
+    if who.to_u64() < s.sites[s.at].projects[i].boxes.len() {
+        s.sites[s.at].projects[i].boxes[who.to_u64()].id.clone()
+    } else {
+        ""
+    }
+}
+
+/// Whose logs are shown, by the row over them.
+fn App.show_whose(mut s: App, who: i64) {
+    let id = s.box_of(who)
+    if s.drawer {
+        // The open container is the one whose logs are shown; without one there is none.
+        if id.is_empty() { s.close_box() } else { s.choose_box(id) }
+    } else if s.only != who {
+        s.show_only(who)
+        if !id.is_empty() {
+            // The list shows which one it is, and the keys go on from there.
+            s.sites[s.at].row = id
+            s.show_row()
+        }
+    }
+    s.aim()
+}
+
+/// In full size: the logs of the next container; before the first are those of all.
+fn App.next_log(mut s: App, by: i64) {
+    let .Some(i) = s.sites[s.at].at() else { return }
+    s.show_whose(std.num.clamp(s.only + by, -1, s.sites[s.at].projects[i].boxes.len().to_i64() - 1))
+}
+
+/// In full size: the logs of the next project.
+fn App.next_project(mut s: App) {
+    let .Some(i) = s.sites[s.at].at() else { return }
+    let next = (i + 1) % s.sites[s.at].projects.len()
+    s.choose_project(s.sites[s.at].projects[next].name.clone())
+}
+
+/// The projects of this computer, to go to the logs of another one.
+fn App.offer_projects(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.only_items = [Item {
+        name: q.name.clone()
+        more: containers(q.boxes.len())
+        state: if q.live() { .Running } else { .Stopped }
+        colour: s.colour(q.name)
+        go: .GoProject { site: s.at, name: q.name.clone() }
+    } for q in s.sites[s.at].projects]
+    s.writes = .Nothing
+    s.open_finder("Logs of another project", mut cmds)
+}
+
+/// The first of the names over the logs that is seen, if they have so much room together.
+pub fn App.first_name(s: App, wide: Vec<f32>, gap: f32, room: f32) -> u64 {
+    if s.names >= 0 { return std.num.min(s.names.to_u64(), std.num.max(wide.len(), 1) - 1) }
+    let on = std.num.min((s.only + 1).to_u64(), std.num.max(wide.len(), 1) - 1)
+    let need = wide[on]
+    let first = on
+    while first > 0 && need + gap + wide[first - 1] <= room {
+        first -= 1
+        need += gap + wide[first]
+    }
+    first
+}
+
+/// The first of them when the last is seen.
+pub fn App.last_names(_s: App, wide: Vec<f32>, gap: f32, room: f32) -> u64 {
+    let first = std.num.max(wide.len(), 1) - 1
+    let need = wide[first]
+    while first > 0 && need + gap + wide[first - 1] <= room {
+        first -= 1
+        need += gap + wide[first]
+    }
+    first
+}
+
+// ---- how high they are --------------------------------------------------------------------------
+
+/// The logs are under the list, where their height can be chosen.
+pub fn App.under_list(s: App) -> bool {
+    s.on_logs() && !s.drawer && !s.fills() && s.sites[s.at].at() is .Some(_)
+}
+
+/// So much the list and the logs under it have together.
+fn App.both_high(s: App) -> f32 { std.num.max(s.body() - s.pal.u(OVER_LIST), 0.0) }
+
+/// So much of the list is always seen.
+fn App.least_list(s: App, all: f32) -> f32 {
+    std.num.min(all, s.pal.u(if s.compact() { 99.0 } else { 86.0 }))
+}
+
+/// So high, as far as something is left of the list and of the logs.
+fn App.size_logs(mut s: App, high: f32) {
+    let all = s.row_high() * s.box_rows().len().to_f32()
+    let row = s.row_seen()
+    let to = std.num.max(std.num.min(high, s.both_high() - s.least_list(all)), s.pal.u(LEAST))
+    s.seen.logs = .Some(to / s.pal.k)
+    if row { s.show_row() }
+}
+
+/// By key: from the height they have now, or to the usual one.
+fn App.step_logs(mut s: App, by: i64) {
+    if !s.under_list() { return }
+    if by == 0 {
+        let row = s.row_seen()
+        s.seen.logs = .None
+        if row { s.show_row() }
+    } else { s.size_logs(s.both_high() - s.table() + s.pal.u(HIGHER) * by.to_f32()) }
+    s.keep_seen = true
+}
+
+/// Two presses so close together are one.
+const TWICE: u64 = 400_000_000
+
+/// The line between the list and the logs is held, at so many points from the window's top.
+fn App.drag_edge(mut s: App, y: f32, part: Drawn) {
+    let bottom = s.h - s.pal.u(20.0)
+    let now = s.both_high() - s.table()
+    match part {
+        .Begun => {
+            if s.edge_at > 0 && s.ns < s.edge_at + TWICE {
+                s.edge_at = 0
+                s.step_logs(0)
+                return
+            }
+            s.edge_at = std.num.max(s.ns, 1)
+            // It is held where it was pressed.
+            s.edge = .Some(y - (bottom - now))
+        }
+        .Moved => if s.edge is .Some(held) {
+            let to = bottom - (y - held)
+            // A press alone changes nothing.
+            if s.edge_at > 0 && (to - now).abs() < 2.0 { return }
+            s.edge_at = 0
+            s.size_logs(to)
+        }
+        .Ended => {
+            s.edge = .None
+            s.keep_seen = true
+        }
+    }
+}
+
+/// The chosen container is wholly in view in its list.
+fn App.row_seen(s: App) -> bool {
+    let .Some(i) = s.sites[s.at].row_at() else { return false }
+    let rows = s.box_rows()
+    reveal(rows, i, s.boxes_top, s.table()) == s.boxes_top
+}
+
+/// The list has another height now: the chosen one stays in view.
+fn App.show_row(mut s: App) {
+    if s.sites[s.at].row_at() is .Some(i) {
+        s.boxes_top = reveal(s.box_rows(), i, s.boxes_top, s.table())
+    }
+}
+
+// ---- up and down --------------------------------------------------------------------------------
+
+/// The scroll bar; none, if all lines can be seen at once.
+pub fn App.rail(s: App) -> Option<Rail> {
+    let (all, seen) = (s.shown.len().to_f32() * s.line_high(), s.log_high())
+    if all - seen > 0.5 && seen > 0.0 {
+        .Some(Rail.new(all, seen, std.num.clamp(s.log_top, 0.0, all - seen), s.pal.u(THUMB)))
+    } else {
+        .None
+    }
+}
+
+/// Whether there are more lines above, and below.
+pub fn App.more_logs(s: App) -> (bool, bool) {
+    let .Some(r) = s.rail() else { return (false, false) }
+    (r.at > 0.5, r.at < r.most() - 0.5)
+}
+
+fn App.put_logs(mut s: App, top: f32) {
+    s.hold = .None
+    let most: f32 = if s.rail() is .Some(r) { r.most() } else { 0.0 }
+    s.log_top = std.num.clamp(top, 0.0, most)
+    s.at_end = s.log_top >= most - 1.0
+}
+
+/// The newest line is seen, and those that come after it.
+fn App.follow_logs(mut s: App) {
+    s.at_end = true
+    s.unread = 0
+    s.hold = .None
+}
+
+/// What is being read now; nothing, if that is the end.
+fn App.held_logs(s: App) -> Option<Hold> {
+    let .Some(r) = s.rail() else { return .None }
+    if s.at_end || r.at >= r.most() - 0.5 { return .None }
+    let line = s.line_high()
+    let nth = (r.at / line).to_u64()
+    if nth >= s.shown.len() || s.lines.is_empty() { return .None }
+    .Some(Hold {
+        first: s.lines[s.shown[nth]].at
+        last: s.lines[s.lines.len() - 1].at
+        above: r.at - nth.to_f32() * line
+        until: s.ns + RETURN
+    })
+}
+
+/// The old lines had their time to come back.
+fn App.let_hold_go(mut s: App) {
+    let .Some(h) = s.hold else { return }
+    if s.ns < h.until { return }
+    s.hold = .None
+    s.at_end = !s.more_logs().1
+}
+
+/// Shows again what was being read, as far as it is there by now.
+fn App.hold_logs(mut s: App) {
+    let .Some(h) = s.hold else { return }
+    let (from, to) = (0u64, s.shown.len())
+    while from < to {
+        let mid = (from + to) / 2
+        if s.lines[s.shown[mid]].at < h.first { from = mid + 1 } else { to = mid }
+    }
+    let most: f32 = if s.rail() is .Some(r) { r.most() } else { 0.0 }
+    s.log_top = std.num.min(from.to_f32() * s.line_high() + h.above, most)
+}
+
+/// The pointer on the scroll bar, so many points from its top.
+fn App.drag_rail(mut s: App, y: f32, part: Drawn) {
+    let .Some(r) = s.rail() else {
+        s.held = .None
+        return
+    }
+    match part {
+        .Begun => {
+            let (top, high) = r.thumb()
+            let to = r
+            // Beside the thumb: that line is wanted.
+            if y < top || y > top + high { to.at = r.around(y) }
+            s.held = .Some(y - to.thumb().0)
+            s.put_logs(to.at)
+        }
+        .Moved => if s.held is .Some(from) { s.put_logs(r.held_at(y - from)) }
+        .Ended => s.held = .None
+    }
+}

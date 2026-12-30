@@ -3,6 +3,8 @@ namespace berth.page
 
 priv const ADDRESS: f32 = 186.0
 priv const ACTS: f32 = 92.0
+/// The arrow that opens a container.
+priv const OPENS: f32 = 32.0
 
 /// In a panel so wide.
 pub fn project(s: berth.app.App, mut v: ui.View<berth.app.Msg>, wide: f32) {
@@ -56,6 +58,7 @@ pub fn project(s: berth.app.App, mut v: ui.View<berth.app.Msg>, wide: f32) {
         state: wide > 660.0
         address: !narrow && wide > 560.0
         acts: wide >= 920.0
+        opens: !narrow
     }
     let going: u64 = 0
     let starting = false
@@ -66,109 +69,141 @@ pub fn project(s: berth.app.App, mut v: ui.View<berth.app.Msg>, wide: f32) {
     }
     let words = !narrow && wide > 560.0
 
-    v.col("project", ui.Box {
-        w: if narrow { berth.view.fixed(p.u(wide)) } else { .Fill }, h: .Fill, style: st
+    v.stack("project-place", ui.Box {
+        w: if narrow { berth.view.fixed(p.u(wide)) } else { .Fill }, h: .Fill
     }) { mut v =>
-        v.row("head", ui.Box {
-            h: berth.view.fixed(p.u(78.0))
-            align: .Center
-            gap: p.u(8.0)
-            pad: ui.Insets { left: p.u(22.0), right: p.u(22.0), top: p.u(4.0), bottom: 0.0 }
-        }) { mut v =>
-            v.col("names", ui.Box { w: .Fill }) { mut v =>
-                berth.view.cut(mut v, "name", q.name, .Fill, p, 26.0, berth.theme.BOLD, p.ink)
-                berth.view.cut(mut v, "about", about, .Fill, p, 13.5, berth.theme.REGULAR, p.soft)
-            }
-            if !address.is_empty() && wide > 700.0 {
-                berth.view.button(mut v, "open", "external-link", address, false, "", p, .Open {
-                    address: address.clone()
-                })
-            }
-            // Newer images were fetched, and wait for it to be made anew.
-            if going == 0 && !s.sites[site].behind(q).is_empty() {
-                berth.view.button(
-                    mut v, "anew", "arrow-down", if words { "Newer image" } else { "" }, false,
-                    if words { "N" } else { "" }, p, .Newer,
-                )
-            }
-            if going > 0 {
-                let ready = n - going
-                let text = if !words {
-                    "$ready of $n"
-                } else if starting {
-                    "Starting, $ready of $n ready"
-                } else {
-                    "Stopping"
+        v.col("project", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
+            v.row("head", ui.Box {
+                h: berth.view.fixed(p.u(78.0))
+                align: .Center
+                gap: p.u(8.0)
+                pad: ui.Insets { left: p.u(22.0), right: p.u(22.0), top: p.u(4.0), bottom: 0.0 }
+            }) { mut v =>
+                v.col("names", ui.Box { w: .Fill }) { mut v =>
+                    berth.view.cut(mut v, "name", q.name, .Fill, p, 26.0, berth.theme.BOLD, p.ink)
+                    berth.view.cut(
+                        mut v, "about", about, .Fill, p, 13.5, berth.theme.REGULAR, p.soft,
+                    )
                 }
-                v.row("going", ui.Box {
-                    w: .Hug
-                    h: berth.view.fixed(p.u(34.0))
-                    align: .Center
-                    gap: p.u(9.0)
-                    style: v.style(ui.Style {
-                        border_w: 1.0
-                        border: .Some(p.line)
-                        radius: 8.0
-                        pad: ui.Insets.xy(p.u(13.0), 0.0)
+                if !address.is_empty() && wide > 700.0 {
+                    berth.view.button(mut v, "open", "external-link", address, false, "", p, .Open {
+                        address: address.clone()
                     })
-                }) { mut v =>
-                    berth.view.glyph(mut v, "box", .Moving, p.project(s.colour(q.name)), p)
-                    berth.view.say(mut v, "text", text, p, 13.5, berth.theme.MEDIUM, p.ink)
                 }
-            } else {
-                if up > 0 {
+                // Newer images were fetched, and wait for it to be made anew.
+                if going == 0 && !s.sites[site].behind(q).is_empty() {
                     berth.view.button(
-                        mut v, "restart", "refresh-cw", if words { "Restart" } else { "" }, false,
-                        "", p, .Want { what: .Restart, of: .Project { name: q.name.clone() } },
+                        mut v, "anew", "arrow-down", if words { "Newer image" } else { "" }, false,
+                        if words { "N" } else { "" }, p, .Newer,
                     )
-                }
-                if q.live() {
-                    berth.view.button(
-                        mut v, "stop", "stop", if words { "Stop project" } else { "" }, false, "",
-                        p, .Want { what: .Stop, of: .Project { name: q.name.clone() } },
-                    )
-                } else {
-                    berth.view.button(
+                    berth.view.tip(
                         mut v,
-                        "start",
-                        "play",
-                        if words { "Start project" } else { "" },
-                        false,
-                        "",
-                        p,
-                        .Want { what: .Start, of: .Project { name: q.name.clone() } },
+                        "anew",
+                        "${s.sites[site].behind(q).len()} run an older image. Make ${q.name} anew",
+                        if words { "" } else { "N" },
                     )
                 }
-            }
-            berth.view.button(mut v, "more", "more", "", false, "", p, .Menu { project: true })
-        }
-        v.row("columns", ui.Box {
-            h: berth.view.fixed(p.u(28.0)), align: .Center, pad: ui.Insets.xy(p.u(22.0), 0.0)
-        }) { mut v =>
-            v.spacer("sign", berth.view.fixed(p.u(26.0)), berth.view.fixed(0.0))
-            head(mut v, "Container", .Fill, p)
-            head(mut v, "Processor", berth.view.fixed(p.u(if of.graph { 170.0 } else { 70.0 })), p)
-            head(mut v, "Memory", berth.view.fixed(p.u(90.0)), p)
-            if of.state {
-                head(
-                    mut v, if up > 0 { "Up for" } else { "State" }, berth.view.fixed(p.u(146.0)), p,
+                if going > 0 {
+                    let ready = n - going
+                    let text = if !words {
+                        "$ready of $n"
+                    } else if starting {
+                        "Starting, $ready of $n ready"
+                    } else {
+                        "Stopping"
+                    }
+                    v.row("going", ui.Box {
+                        w: .Hug
+                        h: berth.view.fixed(p.u(34.0))
+                        align: .Center
+                        gap: p.u(9.0)
+                        style: v.style(ui.Style {
+                            border_w: 1.0
+                            border: .Some(p.line)
+                            radius: 8.0
+                            pad: ui.Insets.xy(p.u(13.0), 0.0)
+                        })
+                    }) { mut v =>
+                        berth.view.glyph(mut v, "box", .Moving, p.project(s.colour(q.name)), p)
+                        berth.view.say(mut v, "text", text, p, 13.5, berth.theme.MEDIUM, p.ink)
+                    }
+                } else {
+                    if up > 0 { whole(s, mut v, "restart", .Restart, "Restart", q.name, words) }
+                    if q.live() {
+                        whole(s, mut v, "stop", .Stop, "Stop project", q.name, words)
+                    } else {
+                        whole(s, mut v, "start", .Start, "Start project", q.name, words)
+                    }
+                }
+                berth.view.button(mut v, "more", "more", "", false, "", p, .Menu { project: true })
+                berth.view.tip(
+                    mut v,
+                    "more",
+                    "Everything that can be done with it",
+                    if s.on_box() { "" } else { "." },
                 )
+                if narrow { berth.strips.folder(s, mut v, true) }
             }
-            if of.address { head(mut v, "Address", berth.view.fixed(p.u(ADDRESS)), p) }
-            if of.acts { v.spacer("acts", berth.view.fixed(p.u(ACTS)), berth.view.fixed(0.0)) }
+            v.row("columns", ui.Box {
+                h: berth.view.fixed(p.u(28.0)), align: .Center, pad: around(of, p)
+            }) { mut v =>
+                v.spacer("sign", berth.view.fixed(p.u(26.0)), berth.view.fixed(0.0))
+                head(mut v, "Container", .Fill, p)
+                head(
+                    mut v,
+                    "Processor",
+                    berth.view.fixed(p.u(if of.graph { 170.0 } else { 70.0 })),
+                    p,
+                )
+                head(mut v, "Memory", berth.view.fixed(p.u(90.0)), p)
+                if of.state {
+                    head(
+                        mut v,
+                        if up > 0 { "Up for" } else { "State" },
+                        berth.view.fixed(p.u(146.0)),
+                        p,
+                    )
+                }
+                if of.address { head(mut v, "Address", berth.view.fixed(p.u(ADDRESS)), p) }
+                if of.acts { v.spacer("acts", berth.view.fixed(p.u(ACTS)), berth.view.fixed(0.0)) }
+                if of.opens {
+                    v.spacer("opens", berth.view.fixed(p.u(OPENS)), berth.view.fixed(0.0))
+                }
+            }
+            let high = s.row_high()
+            let seen = berth.app.rows_at([high for _ in q.boxes], s.boxes_top, s.table())
+            berth.view.rows(mut v, "boxes", .Boxes, berth.view.fixed(s.table()), seen) { mut v, i =>
+                row(s, mut v, at, i, of)
+            }
+            if narrow { belongings(s, mut v) } else { berth.lines.under(s, mut v, at, wide) }
         }
-        let high = s.row_high()
-        let seen = berth.app.rows_at([high for _ in q.boxes], s.boxes_top, s.table())
-        berth.view.rows(mut v, "boxes", .Boxes, berth.view.fixed(s.table()), seen) { mut v, i =>
-            row(s, mut v, at, i, of)
-        }
-        if narrow { belongings(s, mut v) } else { logs(s, mut v, at) }
+        if !narrow { berth.lines.edge(s, mut v) }
+    }
+}
+
+/// What is done to the whole project.
+priv fn whole(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, key: str, what: berth.act.What, text: str,
+    name: str, words: bool,
+) {
+    berth.view.button(
+        mut v, key, what.icon(), if words { text.clone() } else { "" }, false, "", s.pal,
+        .Want { what, of: .Project { name: name.clone() } },
+    )
+    // The keys mean the project only while the cursor is on it.
+    if !words { berth.view.tip(mut v, key, text, if s.on_box() { "" } else { what.key() }) }
+}
+
+/// The air at the ends of a row: the arrow has some of its own.
+priv fn around(of: Columns, p: berth.theme.Palette) -> ui.Insets {
+    ui.Insets {
+        left: p.u(22.0), right: p.u(if of.opens { 14.0 } else { 22.0 }), top: 0.0, bottom: 0.0
     }
 }
 
 /// The columns there is room for.
 @derive(Copy)
-priv struct Columns { graph: bool, state: bool, address: bool, acts: bool }
+priv struct Columns { graph: bool, state: bool, address: bool, acts: bool, opens: bool }
 
 /// What the project keeps and where it talks, under its short list.
 priv fn belongings(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
@@ -227,9 +262,7 @@ priv fn row(s: berth.app.App, mut v: ui.View<berth.app.Msg>, at: u64, i: u64, of
         h: berth.view.fixed(s.row_high())
         align: .Center
         style: v.style(ui.Style {
-            bg: ground
-            hover_bg: if on { ground } else { .Some(p.hover()) }
-            pad: ui.Insets.xy(p.u(22.0), 0.0)
+            bg: ground, hover_bg: if on { ground } else { .Some(p.hover()) }, pad: around(of, p)
         })
     }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 4000.0, 1.0), fill: p.hair })
@@ -294,10 +327,35 @@ priv fn row(s: berth.app.App, mut v: ui.View<berth.app.Msg>, at: u64, i: u64, of
         }
         if of.address { address(s, mut v, c) }
         if of.acts { acts(s, mut v, c, on) }
+        // On every row, as nothing else on it says that it can be opened.
+        if of.opens {
+            v.row("opens", ui.Box {
+                w: berth.view.fixed(p.u(OPENS)), align: .Center, justify: .End
+            }) { mut v =>
+                v.row("open", ui.Box {
+                    w: berth.view.fixed(p.u(28.0))
+                    h: berth.view.fixed(p.u(28.0))
+                    align: .Center
+                    justify: .Center
+                    style: v.style(ui.Style { hover_bg: .Some(p.line), radius: 7.0 })
+                }) { mut v =>
+                    v.on_click(berth.app.Msg.OpenBox { id: id.clone() })
+                    v.describe_click_label("Open $name")
+                    berth.view.icon(
+                        mut v, "sign", "chevron-right", 16.0, if on { p.soft } else { p.faint }, p,
+                    )
+                }
+                berth.view.tip(
+                    mut v, "open", "Open $name", if on && s.on_box() { "Enter" } else { "" },
+                )
+            }
+        }
     }
     v.on_input { move e =>
         match e.kind {
-            .Down { button, .. } if button is .Left => .Send(berth.app.Msg.Box { id: id.clone() })
+            .Down { button, clicks } if button is .Left => .Send(berth.app.Msg.Box {
+                id: id.clone(), twice: clicks == 2
+            })
             _ => .Pass
         }
     }
@@ -314,16 +372,19 @@ priv fn acts(s: berth.app.App, mut v: ui.View<berth.app.Msg>, c: berth.podman.Co
             berth.view.tap(
                 mut v, "shell", "terminal", 28.0, "Shell in the container", p.line, p, .Shell,
             )
-            act(mut v, .Restart, c.id, 28.0, p)
+            berth.view.tip(mut v, "shell", "Shell in the container", "T")
+            act(s, mut v, .Restart, c, 28.0)
         }
-        if c.state is .Paused { act(mut v, .Resume, c.id, 28.0, p) }
-        act(mut v, if c.state is .Stopped { .Start } else { .Stop }, c.id, 28.0, p)
+        if c.state is .Paused { act(s, mut v, .Resume, c, 28.0) }
+        act(s, mut v, if c.state is .Stopped { .Start } else { .Stop }, c, 28.0)
     }
 }
 
 pub fn act(
-    mut v: ui.View<berth.app.Msg>, what: berth.act.What, id: str, size: f32, p: berth.theme.Palette,
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, what: berth.act.What,
+    c: berth.podman.Container, size: f32,
 ) {
+    let (p, id) = (s.pal, c.id.clone())
     if size > 30.0 {
         berth.view.button(mut v, what.name(), what.icon(), "", false, "", p, .Want {
             what, of: .Box { id: id.clone() }
@@ -333,6 +394,7 @@ pub fn act(
             what, of: .Box { id: id.clone() }
         })
     }
+    berth.view.tip(mut v, what.name(), what.name(), s.key_of(c, what))
 }
 
 /// The processor over the last minute or so, against its own peak or a tenth of a processor,
@@ -419,141 +481,4 @@ priv fn address(s: berth.app.App, mut v: ui.View<berth.app.Msg>, c: berth.podman
             }
         }
     }
-}
-
-priv fn mono(p: berth.theme.Palette, ink: ui.Color) -> ui.Style {
-    ui.Style { font: berth.view.font(p, 12.0, berth.theme.MONO), color: .Some(ink) }
-}
-
-priv fn logs(s: berth.app.App, mut v: ui.View<berth.app.Msg>, at: u64) {
-    let p = s.pal
-    let names = s.sites[s.at].projects[at].shorts.clone()
-    v.rect("rule", ui.Box {
-        style: v.style(ui.Style { bg: .Some(p.line) }), h: berth.view.fixed(1.0)
-    })
-    v.row("logs-head", ui.Box {
-        h: berth.view.fixed(p.u(44.0))
-        align: .Center
-        gap: p.u(12.0)
-        pad: ui.Insets.xy(p.u(22.0), 0.0)
-    }) { mut v =>
-        berth.view.say(mut v, "logs", "Logs", p, 14.0, berth.theme.SEMIBOLD, p.ink)
-        v.row("chips", ui.Box {
-            w: .Fill
-            h: berth.view.fixed(p.u(24.0))
-            gap: p.u(4.0)
-            align: .Center
-            style: v.style(ui.Style { clip_children: true })
-        }) { mut v =>
-            let whose: Vec<(str, str, berth.app.Msg)> = [
-                ("all", "All", berth.app.Msg.Only { who: -1 })
-            ]
-            for i in 0..names.len() {
-                whose.push(
-                    ("only ${names[i]}", names[i].clone(), berth.app.Msg.Only { who: i.to_i64() })
-                )
-            }
-            // Another project has a row of its own: nothing glides over from the last one.
-            berth.view.chips(
-                mut v, "of ${s.sites[s.at].projects[at].name}", whose, (s.only + 1).to_u64(), 12.5,
-                4.0, p,
-            )
-        }
-        berth.view.search(mut v, 190.0, 30.0, p) { mut v =>
-            berth.view.field(mut v, "log-box", "Search logs", s.query, 13.5, p) { move change =>
-                berth.app.Msg.Query { change }
-            }
-        }
-    }
-    lines(s, mut v, names, true)
-}
-
-/// The lines that are chosen; `named`: with the names of those who wrote them.
-pub fn lines(s: berth.app.App, mut v: ui.View<berth.app.Msg>, names: Vec<str>, named: bool) {
-    let p = s.pal
-    let line = s.line_high()
-    let first = (s.log_top / line).to_u64()
-    let count = s.shown.len()
-    let end = std.num.min(first + (s.log_high() / line).to_u64() + 2, count)
-    let seen = ui.ListAt {
-        first: std.num.min(first, end)
-        end
-        anchor: std.num.min(first, end)
-        top: first.to_f32() * line - s.log_top
-        sticky: .None
-        count
-    }
-    let longest: u64 = 0
-    for x in names { longest = std.num.max(longest, berth.words.letters(x)) }
-    let who = p.u(std.num.min(longest, 18).to_f32() * 7.3 + 18.0)
-    let (faint, soft, ink, warn) = (
-        v.style(mono(p, p.faint)),
-        v.style(mono(p, p.soft)),
-        v.style(mono(p, p.ink)),
-        v.style(mono(p, p.warn)),
-    )
-    if count == 0 && s.sites[s.at].feed.link is .Up {
-        v.row("none", ui.Box { h: .Fill, pad: ui.Insets.xy(p.u(22.0), p.u(2.0)) }) { mut v =>
-            berth.view.say(
-                mut v,
-                "text",
-                if s.lines.is_empty() && s.span is .Some(_) {
-                    "Nothing written then"
-                } else if s.lines.is_empty() {
-                    "Nothing written yet"
-                } else {
-                    "No line has that"
-                },
-                p,
-                13.5,
-                berth.theme.REGULAR,
-                p.faint,
-            )
-        }
-    } else {
-        berth.view.rows(mut v, "lines", .Logs, .Fill, seen) { mut v, i =>
-            let l = s.lines[s.shown[i]]
-            v.row_ix(i, ui.Box {
-                h: berth.view.fixed(line)
-                align: .Center
-                style: v.style(ui.Style {
-                    hover_bg: .Some(p.hover())
-                    pad: ui.Insets { left: p.u(22.0), right: 0.0, top: 0.0, bottom: 0.0 }
-                })
-            }) { mut v =>
-                v.on_click(berth.app.Msg.Copy { text: l.text.clone() })
-                let h = berth.view.fixed(p.u(17.0))
-                v.text_box("when", l.when, berth.view.fixed(p.u(100.0)), h, faint)
-                if named {
-                    v.text_box(
-                        "who", if l.who < names.len() { names[l.who].clone() } else { "" },
-                        berth.view.fixed(who), h, soft,
-                    )
-                }
-                v.text_box(
-                    "text", from(l.text, s.aside), .Fill, h, if l.trouble { warn } else { ink },
-                )
-            }
-        }
-    }
-    v.spacer("foot", berth.view.fixed(0.0), berth.view.fixed(p.u(10.0)))
-}
-
-/// The text without its first letters, for reading long lines sideways; no more of it than any
-/// window is wide.
-pub fn from(text: str, letters: u64) -> str {
-    let n: u64 = 0
-    let start = text.len()
-    let end = text.len()
-    for i in 0..text.len() {
-        // The later bytes of a letter are 10xxxxxx.
-        if text.byte(i) & 0xC0u8 == 0x80u8 { continue }
-        if n == letters { start = i }
-        if n == letters + 600 {
-            end = i
-            break
-        }
-        n += 1
-    }
-    text[start..end].clone()
 }

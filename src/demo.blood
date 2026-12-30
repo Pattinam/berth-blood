@@ -832,7 +832,7 @@ pub fn logs(mut s: berth.app.App) {
     if s.sites[s.at].project == "bakery" {
         for i in 0..30u64 {
             let (who, l) = said(i, (s.now - 60) * 1000 + i.to_i64() * 1900)
-            s.line(who, l)
+            let _ = s.line(who, l, "")
         }
     }
     s.sift()

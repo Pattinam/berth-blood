@@ -1,0 +1,457 @@
+/// The logs under the list, in full size and in small; strips, and the words beside a button.
+namespace berth.app_tests
+
+priv fn id(path: str) -> ui.Id {
+    let all = path.split("/")
+    let out = ui.key(all[0])
+    // `#2` is the third of several alike.
+    for i in 1..all.len() {
+        out = if all[i].starts_with("#") {
+            out.index(std.num.parse_u64(all[i][1..]) ?? 0)
+        } else {
+            out.child(all[i])
+        }
+    }
+    out
+}
+
+const PANEL: str = "berth/page/body/project-place"
+const LINES: str = "berth/page/body/project-place/project/lines-place"
+const HEAD: str = "berth/page/body/project-place/project/logs-head"
+const OPEN: str = "berth/page/body/open"
+
+/// Where a part is on screen; nowhere, if it is not there.
+fn Desk.place(d: Desk, path: str) -> ui.Rect {
+    d.w.rect_of(id(path)) ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0)
+}
+fn Desk.there(d: Desk, path: str) -> bool { d.place(path).w > 0.0 }
+
+fn Desk.hit(mut d: Desk, path: str) {
+    let r = d.place(path)
+    assert r.w > 0.0
+    d.click(r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+/// A click on a row of the containers.
+fn Desk.hit_row(mut d: Desk, i: u64) {
+    let r = d.place("$PANEL/project/boxes")
+    d.click(r.x + 120.0, r.y + d.s.row_high() * (i.to_f32() + 0.5) - d.s.boxes_top)
+}
+
+fn Desk.many_boxes(mut d: Desk) {
+    berth.shots.crowd(mut d.s, "bakery")
+    d.look()
+}
+
+fn Desk.many_lines(mut d: Desk, from: u64, n: u64) {
+    berth.shots.talk(mut d.s, from, n)
+    d.look()
+}
+
+/// The text of the first line on screen.
+fn Desk.first(d: Desk) -> str {
+    d.s.lines[d.s.shown[std.f32.round(d.s.log_top / 20.0).to_u64()]].text.clone()
+}
+
+/// Which of the names over the logs is the first that is drawn.
+fn Desk.first_drawn(d: Desk) -> u64 {
+    for i in 0..30u64 { if d.there("$PANEL/project/logs-head/chips/of bakery $i") { return i } }
+    99
+}
+
+/// Drawer, whose logs, row.
+fn Desk.now(d: Desk) -> (bool, i64, u64) { (d.s.drawer, d.s.only, d.row()) }
+
+fn Desk.to_rest(mut d: Desk, path: str) -> str {
+    d.put(.Move { x: 1.0, y: 1.0 })
+    let r = d.place(path)
+    assert r.w > 0.0
+    d.put(.Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+    let .Some(t) = d.s.tip else { return "" }
+    // Not at once: the pointer may only pass by.
+    if t.shown || d.there("berth/tip/card") { return "at once" }
+    let nth = d.s.last_tip
+    d.send(.Rested { nth })
+    if !d.there("berth/tip/card") { return "not drawn" }
+    if d.s.tip is .Some(x) {
+        if x.key.is_empty() { x.text.clone() } else { "${x.text} (${x.key})" }
+    } else {
+        ""
+    }
+}
+
+test "a click never moves the logs" {
+    let d = Desk.new()
+    let under = d.place(LINES)
+    assert under.w > 0.0
+    d.hit_row(2)
+    assert d.now() == (false, 2, 2) && d.place(LINES) == under
+    d.hit_row(1)
+    assert d.now() == (false, 1, 1) && d.place(LINES) == under
+    d.press("j j")
+    assert d.now() == (false, 3, 3) && d.place(LINES) == under
+    // The list shows whose they are.
+    d.send(.Only { who: 4 })
+    assert d.now() == (false, 4, 4)
+    // Those of all stay those of all.
+    d.press("esc k")
+    assert d.now() == (false, -1, 3)
+    // Open, it is the same: another one takes its place, and it stays open.
+    d.hit("$PANEL/project/boxes/rows/#2/opens/open")
+    assert d.now() == (true, 2, 2)
+    let beside = d.place("$OPEN/under/lines-place")
+    assert beside.w > 0.0
+    d.s.ns += 1_000_000_000
+    d.hit_row(1)
+    assert d.now() == (true, 1, 1) && d.place("$OPEN/under/lines-place") == beside
+    d.press("esc")
+    assert d.now() == (false, -1, 1) && d.place(LINES) == under
+}
+
+test "the second click opens" {
+    let d = Desk.new()
+    d.hit_row(2)
+    assert d.now() == (false, 2, 2)
+    d.hit_row(2)
+    assert d.now() == (true, 2, 2)
+}
+
+test "the logs are dragged higher and lower" {
+    let d = Desk.new()
+    d.many_boxes()
+    d.many_lines(0, 1000)
+    let usual = d.place(LINES)
+    let r = d.place("$PANEL/edge-place/edge")
+    let (x, y) = (r.x + 300.0, r.y + 6.0)
+    d.put(.Down { x, y })
+    assert d.s.seen.logs is .None && d.place(LINES) == usual
+    d.put(.Move { x: x + 200.0, y: y - 150.0 })
+    assert d.place(LINES).y == usual.y - 150.0 && d.place(LINES).bottom() == usual.bottom()
+        && d.s.at_end
+    // Neither the list nor the logs go away.
+    d.put(.Move { x, y: 0.0 })
+    assert d.s.table() == 99.0 && d.s.at_end
+    d.put(.Move { x, y: 819.0 })
+    assert d.s.log_high() == 132.0 - 55.0 && d.s.at_end
+    d.put(.Move { x, y: y - 100.0 })
+    d.put(.Up { x, y: y - 100.0 })
+    assert d.s.edge is .None
+    d.put(.Move { x, y: 300.0 })
+    let chosen = d.place(HEAD)
+    assert d.place(LINES).y == usual.y - 100.0
+    // The same in another project, and after a container was open or the logs in full size.
+    d.press("j")
+    assert d.project() == "printer" && d.place(HEAD) == chosen
+    d.press("k l enter esc z z")
+    assert d.project() == "bakery" && d.place(HEAD) == chosen
+    d.press("ctrl-home shift-k")
+    assert d.s.log_top == 0.0 && !d.s.at_end && d.place(HEAD).y == chosen.y - 40.0
+    d.press("shift-j")
+    assert d.place(HEAD) == chosen
+    d.press("0")
+    assert d.place(LINES) == usual && d.s.seen.logs is .None
+    // Two presses close together give the usual height back.
+    d.press("shift-up")
+    assert d.s.seen.logs is .Some(_)
+    let e = d.place("$PANEL/edge-place/edge")
+    d.s.edge_at = 0
+    for _ in 0..2u64 {
+        d.put(.Down { x: e.x + 9.0, y: e.y + 5.0 })
+        d.put(.Up { x: e.x + 9.0, y: e.y + 5.0 })
+    }
+    assert d.s.seen.logs is .None && d.place(LINES) == usual
+    // Where there is no such height the keys do nothing.
+    for (go, back) in [("l enter", "esc"), ("z", "z"), ("2", "1")] {
+        d.press("$go shift-k shift-j 0")
+        assert d.s.seen.logs is .None
+        d.press(back)
+        assert d.s.under_list()
+    }
+}
+
+test "the chosen height gives way to a low window" {
+    let d = Desk.new()
+    d.many_boxes()
+    d.s.seen.logs = .Some(2000.0)
+    d.put(.Resize { width: 1100.0, height: 640.0 })
+    d.send(.Size { w: 1100.0, h: 640.0, focused: true })
+    assert d.s.table() == 99.0 && d.place(LINES).bottom() <= 620.0
+}
+
+test "the chosen one of many stays in view" {
+    let d = Desk.new()
+    d.many_boxes()
+    d.press("l shift-g")
+    assert d.s.row_seen()
+    for keys in ["enter", "g g", "j j j j j j j j j j j j j j j", "esc", "shift-k", "0"] {
+        d.press(keys)
+        assert d.s.row_seen()
+    }
+}
+
+test "logs in full size stay so with another container and project" {
+    let d = Desk.new()
+    d.hit("$PANEL/project/logs-head/size")
+    assert d.s.fills() && d.s.only == -1 && d.s.pane is .Projects
+    assert d.place("berth/page/full-place/full").w == 1240.0 && !d.there(PANEL)
+    d.hit("berth/page/full-place/full/full-head/chips/of bakery 0/only web")
+    assert d.s.fills() && d.now() == (false, 2, 2) && d.s.pane is .Boxes
+    d.press("l")
+    assert d.s.fills() && d.s.only == 3
+    d.press("h h h h h h")
+    assert d.s.fills() && d.s.only == -1 && d.s.pane is .Projects
+    d.press("l tab")
+    assert d.project() == "printer" && d.s.fills() && d.s.only == -1
+    d.hit("berth/page/full-place/full/full-head/whose")
+    assert d.s.finder && d.s.items.len() == 3
+    d.press("enter")
+    assert d.project() == "bakery" && d.s.fills()
+    // A name that is found shows its logs.
+    d.press("ctrl-p")
+    d.type("postgres")
+    d.press("enter")
+    assert d.s.fills() && d.s.only == 3
+    d.press("m")
+    assert d.project() == "library" && d.s.fills() && d.s.only == -1
+    d.press("m 2")
+    assert !d.s.fills()
+    d.press("1")
+    assert d.s.fills()
+    // What is written goes first, then the size.
+    d.press("/")
+    d.type("order")
+    assert d.s.query.value == "order"
+    d.press("esc")
+    assert d.s.fills() && d.s.query.value == ""
+    d.press("esc")
+    assert !d.s.full && !d.s.drawer
+}
+
+test "an open container is open again after full size" {
+    let d = Desk.new()
+    d.press("l j j enter z")
+    assert d.s.fills() && d.s.only == 2
+    d.press("l z")
+    assert !d.s.fills() && d.now() == (true, 3, 3)
+    d.press("z")
+    d.send(.Only { who: -1 })
+    d.press("esc")
+    assert !d.s.full && d.now().0 == false && d.s.only == -1
+    // Its settings are not in the logs.
+    d.press("l enter tab z ctrl-f")
+    d.type("warning")
+    assert d.s.query.value == "warning"
+}
+
+test "the logs go to their ends and say what is new" {
+    let d = Desk.new()
+    d.many_lines(0, 500)
+    assert d.s.at_end
+    d.hit("$LINES/page/ends-place/ends/oldest")
+    assert d.s.log_top == 0.0 && !d.s.at_end
+    d.many_lines(500, 12)
+    assert d.s.log_top == 0.0 && d.s.unread == 12
+    d.hit("$LINES/page/ends-place/ends/newest")
+    assert d.s.at_end && d.s.unread == 0 && !d.there("$LINES/page/ends-place/ends/newest")
+    d.s.move_logs(-180.0)
+    d.many_lines(0, 3)
+    assert d.s.unread == 3
+    d.send(.Wheel { list: .Logs, dy: 2000.0 })
+    assert d.s.unread == 0 && d.s.at_end
+    d.many_lines(512, 5)
+    assert d.s.at_end
+    d.press("ctrl-home")
+    assert d.s.log_top == 0.0
+    d.press("ctrl-end z")
+    assert d.s.at_end
+    d.press("k k")
+    assert !d.s.at_end
+    d.press("g g")
+    assert d.s.log_top == 0.0
+    d.press("shift-g z")
+    assert d.s.at_end
+}
+
+test "what is read stays when the oldest lines go" {
+    let d = Desk.new()
+    d.many_lines(0, 6000)
+    d.s.move_logs(-20000.0)
+    let was = d.first()
+    d.many_lines(6000, 700)
+    assert d.s.lines.len() < 6600 && d.first() == was
+}
+
+test "what is read stays when a container starts again" {
+    let d = Desk.new()
+    d.many_lines(0, 300)
+    d.s.move_logs(-3000.0)
+    let (was, top) = (d.first(), d.s.log_top)
+    // They are read once more, the first of them in a batch of their own, and three are new.
+    d.s.hold = d.s.held_logs()
+    d.s.anew = true
+    let old = [(l.who, berth.podman.Said { at: l.at, text: l.text.clone() }) for l in d.s.lines]
+    let last = d.s.lines[d.s.lines.len() - 1].at
+    for i in 1..4i64 { old.push((2, berth.podman.Said { at: last + i, text: "started again" })) }
+    for x in old { let _ = d.s.hear(0, .Said { who: x.0, all: [x.1.clone()] }) }
+    d.look()
+    assert d.first() == was && d.s.log_top == top && d.s.unread == 3
+    // From the end they are followed.
+    d.press("ctrl-end")
+    assert d.s.held_logs() is .None && d.s.hold is .None
+}
+
+test "the scroll bar is pressed and dragged" {
+    let d = Desk.new()
+    d.many_lines(0, 1000)
+    let r = d.place("$LINES/rail")
+    assert r.w == 12.0
+    let x = r.x + 6.0
+    d.put(.Down { x, y: r.y + r.h / 2.0 })
+    assert d.s.log_top / 20.0 > 480.0 && d.s.log_top / 20.0 < 540.0
+    // Held, it follows the pointer away from the bar, and to the very end.
+    d.put(.Move { x: x - 300.0, y: r.y - 50.0 })
+    assert d.s.log_top == 0.0
+    d.put(.Up { x: x - 300.0, y: r.y - 50.0 })
+    assert d.s.held is .None
+    d.put(.Move { x, y: r.y + r.h * 0.9 })
+    assert d.s.log_top == 0.0
+    d.put(.Wheel { x, y: r.y + 9.0, dy: 60.0 })
+    assert d.s.log_top == 60.0
+}
+
+test "the thumb goes from end to end, and lines are drawn in small" {
+    for lines in [40.0f32, 400.0, 6000.0] {
+        let all = lines * 20.0
+        let r = berth.app.Rail.new(all, 300.0, 0.0, 18.0)
+        assert r.thumb().0 == 0.0 && r.thumb().1 >= 18.0
+        let e = berth.app.Rail.new(all, 300.0, all - 300.0, 18.0)
+        assert (e.thumb().0 + e.thumb().1 - 300.0).abs() < 0.01
+        assert (r.held_at(e.thumb().0) - (all - 300.0)).abs() < 0.5 && r.held_at(-9.0) == 0.0
+    }
+    let marks = [berth.app.Mark { long: 0.5, trouble: i == 7 } for i in 0..10u64]
+    let small = berth.app.in_small(marks, 5)
+    assert small.len() == 5 && small[3] == (0.5, 0.5) && small[0] == (0.5, 0.0)
+}
+
+test "the left panes fold into strips" {
+    let d = Desk.new()
+    let before = d.place(LINES).w
+    // Without an open container the list of containers is no side pane.
+    d.press("ctrl-shift-b")
+    assert !d.s.seen.fold_boxes && !d.s.seen.fold_projects
+    d.hit("berth/page/body/side/side-head/folder")
+    assert d.s.seen.fold_projects && d.s.keep_seen && d.place(LINES).w == before + 220.0
+    d.hit("berth/page/body/side/projects/rows/#1/tile")
+    assert d.project() == "printer"
+    d.press("k")
+    assert d.project() == "bakery"
+    assert d.to_rest("berth/page/body/side/projects/rows/#0/tile") == "bakery, 5 of 5 running"
+    assert !d.there("berth/page/body/side/foot")
+    d.press("l enter")
+    let beside = d.place("$OPEN/under/lines-place").w
+    d.hit("$PANEL/project/head/folder")
+    assert d.s.box_strip() && d.place("$OPEN/under/lines-place").w > beside + 300.0
+    d.s.ns += 1_000_000_000
+    d.hit("berth/page/body/box-strip/boxes/rows/#2/tile")
+    assert d.now() == (true, 2, 2)
+    d.press("j")
+    assert d.now() == (true, 3, 3)
+    // Closed, the containers are a list again; the next one that opens has them as a strip.
+    d.press("esc")
+    assert d.place(LINES).w == before + 220.0
+    d.press("enter")
+    assert d.s.box_strip()
+    d.press("ctrl-shift-b ctrl-b")
+    assert !d.s.seen.fold_projects && !d.s.seen.fold_boxes
+    // Where they are not seen, nothing folds unseen.
+    d.press("esc z ctrl-b z 2 ctrl-b 1")
+    assert !d.s.seen.fold_projects && d.place(LINES).w == before
+}
+
+test "a full strip says how many are below" {
+    let d = Desk.new()
+    d.many_boxes()
+    d.press("l enter ctrl-shift-b g g")
+    let says = d.s.strip_below(true)
+    assert says > 5 && d.s.row_seen()
+    assert d.to_rest("berth/page/body/box-strip/foot/more") == "Show $says more"
+    // The chosen one is never under the foot.
+    for _ in 0..23u64 {
+        d.press("j")
+        assert d.s.row_seen()
+    }
+    assert d.s.strip_below(true) == 0
+    assert d.to_rest("berth/page/body/box-strip/foot/more") == "Back to the first"
+    d.hit("berth/page/body/box-strip/foot/more")
+    assert d.s.strip_below(true) == says
+    d.hit("berth/page/body/box-strip/foot/more")
+    assert d.s.strip_below(true) < says
+}
+
+test "a lost link is told by the strip too" {
+    let d = Desk.new()
+    d.press("ctrl-b")
+    d.s.sites[0].feed.link = .Lost { why: "No route to host" }
+    d.look()
+    assert d.to_rest(
+        "berth/page/body/side/lost"
+    ) == "Not connected. No route to host. Berth keeps trying."
+}
+
+test "names that begin alike are told apart" {
+    assert berth.app.three_letters(["web", "keycloak", "db"]) == ["web", "key", "db"]
+    assert berth.app.three_letters(["shop01", "shop02", "web"]) == ["s01", "s02", "web"]
+    assert berth.app.three_letters(["web", "web-2"]) == ["web", "w-2"]
+    // Nothing tells these apart.
+    assert berth.app.three_letters(["docs", "docs"]) == ["doc", "doc"]
+    assert berth.app.three_letters(["bäcker", "", "日本語版"]) == ["bäc", "", "日本語"]
+}
+
+test "a button with only an icon says what it does, and the key that does the same" {
+    let d = Desk.with(ui.MotionPref.Instant)
+    d.put(.Resize { width: 1500.0, height: 820.0 })
+    d.send(.Size { w: 1500.0, h: 820.0, focused: true })
+    d.hit_row(2)
+    let row = "$PANEL/project/boxes/rows/#2"
+    assert d.to_rest("$row/acts/shell") == "Shell in the container (T)"
+    assert d.to_rest("$row/acts/Restart") == "Restart (R)"
+    assert d.to_rest("$row/acts/Stop") == "Stop (S)"
+    assert d.to_rest("$row/opens/open") == "Open web (Enter)"
+    assert d.to_rest("$PANEL/project/head/more") == "Everything that can be done with it"
+    assert d.to_rest("$PANEL/project/logs-head/size") == "Logs in full size (Z)"
+    assert d.to_rest("berth/page/bar/settings") == "Settings (Ctrl ,)"
+    // Another key, and it is gone.
+    d.press("h")
+    assert d.s.tip is .None && !d.there("berth/tip/card")
+    // Now they would stop the whole project.
+    assert d.to_rest("$row/acts/Stop") == "Stop"
+    d.press("l p")
+    // A paused one goes on with S, and does not stop.
+    assert d.to_rest("$row/acts/Stop") == "Stop" && d.to_rest("$row/acts/Resume") == "Resume (P)"
+    d.press("p enter")
+    assert d.to_rest("$OPEN/head/shell") == "Shell in the container (T)"
+        && d.to_rest("$OPEN/head/close") == "Close (Esc)"
+    assert d.to_rest("$PANEL/project/head/restart") == "Restart"
+        && d.to_rest("$PANEL/project/head/folder") == "Fold the containers (Ctrl Shift B)"
+}
+
+test "the chosen name over the logs is in view" {
+    let d = Desk.new()
+    d.many_boxes()
+    let of = "$PANEL/project/logs-head/chips"
+    d.send(.Only { who: 0 })
+    assert d.there("$of/of bakery 0")
+    d.send(.Only { who: 23 })
+    let c = d.place(of)
+    assert !d.there("$of/of bakery 0")
+    // None is squeezed, and the last of them has all its letters.
+    let last = d.place("$of/of bakery ${d.first_drawn()}/only shop19")
+    assert last.w > 50.0 && last.right() <= c.right() + 1.0
+    // Moved by hand they stay so, until another is chosen.
+    d.put(.Wheel { x: c.x + 50.0, y: c.y + 9.0, dy: -60.0 })
+    assert d.s.names >= 0
+    d.send(.Names { from: 0 })
+    assert d.there("$of/of bakery 0")
+    d.send(.Only { who: 22 })
+    assert d.s.names == -1 && !d.there("$of/of bakery 0")
+}

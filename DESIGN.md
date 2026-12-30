@@ -5,6 +5,7 @@ too. This file has only what is about Blood. **(owner)** marks a decision by the
 
 - Berth goes on in Rust, and this version does what it does. (owner)
 - It keeps its own copies of fonts, icons and test tools, so that it can be built alone. (owner)
+- The code is in `src/`. (owner)
 - Its program, menu entry and tray icon are called `berth-blood`, so that both can be installed. (owner) The settings
   are one file for both.
 
@@ -18,7 +19,7 @@ Measured on one laptop, one after the other, with `tools/measure.sh` and the rea
 | Memory (its own part) | 114 MB (28) | 132 MB (36) |
 | Slowest answer to a key | 18 ms | 9 ms |
 | Program | 3.6 MB, and 9.3 MB of wgpu-native | 43 MB |
-| Lines, with tests and icons | 10,800 | 12,100 |
+| Lines, with tests and icons, before Blood's were folded at 100 letters | 10,800 | 12,100 |
 
 The answer to a key is from the usage page, after the same dozen keys in the demo. It and the first picture are not
 timed at quite the same moment in the two. In the tray the Blood version used 0.05% of a processor. For the first
@@ -43,6 +44,9 @@ Worth knowing in Blood:
 - A text box holds one line, and tells nobody where its cursor is. The editor of units and the fields of the sheets
   are therefore our own (`Text` in `writing.blood`): a text with a cursor, and all keys through `on_input`.
 - `priv` hides a method from the other files of its own namespace too, though not a function.
+- A row squeezes its parts until all of them fit, a text down to nothing. What may be too much for it has to be counted
+  first, as the names over the logs are.
+- `v.last_id()` is the last part inside once a row is closed. Its own is `v.scope_id().child(key)`.
 - A row paints rectangles only before its first part; later ones are left out without a word.
 - What is wholly unseen cannot have the cursor. A card that fades in begins at 2%, or its text box stays without.
 - A socket that has ended is always ready: whoever still waits for it goes round and round (`Wire.waits`).

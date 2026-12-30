@@ -27,6 +27,11 @@ pub fn What.name(w: What) -> str {
     }
 }
 
+/// The key that does it.
+pub fn What.key(w: What) -> str {
+    match w { .Start | .Stop => "S", .Restart => "R", .Pause | .Resume => "P", .Delete => "D" }
+}
+
 pub fn What.icon(w: What) -> str {
     match w {
         .Start | .Resume => "play"

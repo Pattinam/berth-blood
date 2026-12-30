@@ -1,7 +1,42 @@
 /// The demo with one thing open, for pictures: `tools/blood-local.sh shots`, then
 /// `./berth-shots finder|settings|figures|usage|computers|keys|about|dark|attic|boxes|compact`,
-/// or `images|run|from|build|small`.
+/// or `images|run|from|build|small`, or `crowd|talk` for many containers and many lines.
 namespace berth.shots
+
+/// 19 more containers in the project of this name.
+pub fn crowd(mut s: berth.app.App, project: str) {
+    let .Listing { all, empty } = berth.demo.listing("", s.world, s.now) else { return }
+    let some = [c.clone() for c in all if c.project == project]
+    let more: Vec<berth.podman.Container> = []
+    for i in 0..19u64 {
+        let c = some[i % some.len()].clone()
+        let name = "shop${if i < 9 { "0" } else { "" }}${i + 1}"
+        c.id = "${c.id}-$i"
+        c.name = "$project-$name-1"
+        c.service = name
+        more.push(c)
+    }
+    for c in all { more.push(c.clone()) }
+    let _ = s.hear(0, .Listing { all: more, empty })
+    // The demo starts nothing by itself now: that would list them without these.
+    s.looks += 1000
+}
+
+/// So many lines more from the third container, one second apart; every hundredth is a warning.
+pub fn talk(mut s: berth.app.App, from: u64, n: u64) {
+    let first = if s.lines.is_empty() { 0 } else { s.lines[s.lines.len() - 1].at } + 1000
+    let all: Vec<berth.podman.Said> = []
+    for i in 0..n {
+        let nth = from + i
+        let text = if i % 100 == 0 {
+            "warning: loaves by oven took 840 ms, line $nth"
+        } else {
+            "GET /orders/$nth 200 in ${nth % 90} ms${if nth % 7 < 3 { ", from the cache" } else { "" }}"
+        }
+        all.push(berth.podman.Said { at: first + i.to_i64() * 1000, text })
+    }
+    let _ = s.hear(0, .Said { who: 2, all })
+}
 
 pub fn main() {
     provide { ui.WindowHost, std.sys.Host } {
@@ -44,6 +79,8 @@ pub fn main() {
                     )
                     s.on(.Submit, mut cmds)
                 }
+                "crowd" => crowd(mut s, "bakery")
+                "talk" => talk(mut s, 0, 900)
                 "compact" => s.on(.Set { to: .Rows { v: .Compact } }, mut cmds)
                 "large" => s.on(.Set { to: .Text { n: 125 } }, mut cmds)
                 _ => {}

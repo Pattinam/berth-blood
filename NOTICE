@@ -12,5 +12,5 @@ Fonts: Archivo, Copyright 2020 The Archivo Project Authors, cut to still weights
 Commit Mono, Copyright 2023 Commit Mono authors. Both under the SIL Open Font License 1.1
 (assets/fonts/LICENSE.txt).
 Icons: with icons, MIT (assets/icons/LICENSE.txt). chevron-left is their
-chevron-right, mirrored. Berth's own are: laptop, tower, cap-close,
+chevron-right, mirrored. Berth's own are: fold, unfold, laptop, tower, cap-close,
 cap-max, cap-min, cap-restore, play, stop, pause, trash, terminal, folder, lock, more, disk, save and pulse.

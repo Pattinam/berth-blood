@@ -130,7 +130,7 @@ test "real images are built, and a build is stopped" {
             "rm \"$1\"/web.Containerfile \"$1\"/Dockerfile \"$1\"/Containerfile \"$1\"/greeting && rmdir \"$1\" \"$${1%/*}\"",
             [folder.clone()],
         )
-        let _ = sh("", "\"$@\" rmi -f localhost/real-built:1", podman.clone())
+        let _ = sh("", "\"$@\" rmi -f localhost/real-built:1", podman)
     }
 }
 

@@ -52,3 +52,12 @@ test "nothing at all is no trouble" {
     let p = berth.deck.plan([pile(true, [64])], 0.0, 0)
     assert p.stacks.len() == 1 && p.hidden(0, 0.0) == (0, 1)
 }
+
+test "every icon has its strokes, and a name that can be asked for" {
+    assert berth.icons.STARTS.len() == berth.icons.NAMES.len() + 1
+    for name in berth.icons.NAMES {
+        for b in std.bytes.of_str(name) {
+            assert b == '-' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z'
+        }
+    }
+}

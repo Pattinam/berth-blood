@@ -63,16 +63,19 @@ pub fn panel(s: berth.app.App, mut v: ui.View<berth.app.Msg>, wide: f32) {
                     p,
                     .Open { address: link.clone() },
                 )
+                berth.view.tip(mut v, "address", "Open $link", "O")
             }
             if c.state is .Running {
                 berth.view.button(mut v, "shell", "terminal", "", false, "", p, .Shell)
+                berth.view.tip(mut v, "shell", "Shell in the container", "T")
             }
-            if !(c.state is .Stopped) { berth.page.act(mut v, .Restart, c.id, 34.0, p) }
+            if !(c.state is .Stopped) { berth.page.act(s, mut v, .Restart, c, 34.0) }
             berth.page.act(
-                mut v, match c.state { .Paused => .Resume, .Stopped => .Start, _ => .Stop }, c.id,
-                34.0, p,
+                s, mut v, match c.state { .Paused => .Resume, .Stopped => .Start, _ => .Stop }, c,
+                34.0,
             )
             berth.view.tap(mut v, "close", "x", 34.0, "Close", p.sel, p, .CloseBox)
+            berth.view.tip(mut v, "close", "Close", "Esc")
         }
         if s.low() {
             v.scroll("rest", ui.Box { h: .Fill }) { mut v =>
@@ -167,7 +170,7 @@ priv fn rest(
         h: berth.view.fixed(p.u(44.0))
         align: .Center
         gap: p.u(4.0)
-        pad: ui.Insets { left: p.u(13.0), right: p.u(22.0), top: 0.0, bottom: 0.0 }
+        pad: ui.Insets { left: p.u(13.0), right: p.u(14.0), top: 0.0, bottom: 0.0 }
     }) { mut v =>
         let tabs: Vec<(str, str, berth.app.Msg)> = [
             ("logs", "Logs", berth.app.Msg.ToTab { t: .Logs }),
@@ -185,24 +188,7 @@ priv fn rest(
             4.0,
             p,
         )
-        if s.span is .Some(x) && tab is .Logs {
-            v.row("span", ui.Box {
-                w: .Hug
-                h: berth.view.fixed(p.u(26.0))
-                align: .Center
-                gap: p.u(6.0)
-                style: v.style(ui.Style {
-                    bg: .Some(p.sel), radius: 6.0, pad: ui.Insets.xy(p.u(9.0), 0.0)
-                })
-            }) { mut v =>
-                v.on_click(berth.app.Msg.EndSpan)
-                berth.view.say(
-                    mut v, "text", "${hour(s, x.0)} to ${hour(s, x.1)}", p, 13.5,
-                    berth.theme.MEDIUM, p.ink,
-                )
-                berth.view.icon(mut v, "end", "x", 12.0, p.soft, p)
-            }
-        }
+        if s.span is .Some(_) && tab is .Logs { span_chip(mut v, span_words(s), p) }
         berth.view.air(mut v, "air")
         if !(tab is .Logs) {
             berth.view.chip(
@@ -241,15 +227,36 @@ priv fn rest(
                 }
             }
         }
+        if tab is .Logs { berth.lines.size_button(s, mut v) }
     }
     v.col("under", ui.Box {
         h: if s.low() { berth.view.fixed(p.u(180.0)) } else { .Fill }
     }) { mut v =>
         match tab {
-            .Logs => berth.page.lines(s, mut v, [name.clone()], false)
+            .Logs => berth.lines.lines(s, mut v, [name.clone()], false)
             .Settings => settings(s, mut v, c.id)
             .Unit => unit(s, mut v)
         }
+    }
+}
+
+/// The stretch of the graph that the lines are of; empty without one.
+pub fn span_words(s: berth.app.App) -> str {
+    if s.span is .Some(x) { "${hour(s, x.0)} to ${hour(s, x.1)}" } else { "" }
+}
+
+/// The same to be clicked, which ends it.
+pub fn span_chip(mut v: ui.View<berth.app.Msg>, text: str, p: berth.theme.Palette) {
+    v.row("span", ui.Box {
+        w: .Hug
+        h: berth.view.fixed(p.u(26.0))
+        align: .Center
+        gap: p.u(6.0)
+        style: v.style(ui.Style { bg: .Some(p.sel), radius: 6.0, pad: ui.Insets.xy(p.u(9.0), 0.0) })
+    }) { mut v =>
+        v.on_click(berth.app.Msg.EndSpan)
+        berth.view.say(mut v, "text", text, p, 13.5, berth.theme.MEDIUM, p.ink)
+        berth.view.icon(mut v, "end", "x", 12.0, p.soft, p)
     }
 }
 
@@ -550,6 +557,7 @@ priv fn setting(
             berth.view.tap(
                 mut v, "see", "eye", 22.0, "Show $name", p.sel, p, .Reveal { name: name.clone() },
             )
+            berth.view.tip(mut v, "see", "Show $name", "")
         }
     }
 }

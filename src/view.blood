@@ -222,6 +222,65 @@ pub fn tap(
     }
 }
 
+/// What the button that was just drawn under this key does, seen when the pointer rests on it.
+/// `hint`: the key that does the same now, if there is one. `aside`: at its right, where others are
+/// under it.
+pub fn tip(mut v: ui.View<berth.app.Msg>, key: str, text: str, hint: str, aside: bool = false) {
+    let id = v.scope_id().child(key)
+    v.on_input { move e =>
+        match e.kind {
+            .Move => .Send(berth.app.Msg.Rest {
+                id, text: text.clone(), key: hint.clone(), at: e.rect, aside
+            })
+            .Leave => .Send(berth.app.Msg.Gone { id })
+            _ => .Pass
+        }
+    }
+}
+
+/// Those words, clear of the pointer, which would lie on the first letters.
+priv fn tip_card(s: berth.app.App, mut v: ui.View<berth.app.Msg>, t: berth.app.Tip) {
+    let p = s.pal
+    let high = p.u(28.0)
+    let wide = v.measure_text(t.text, font(p, 12.5, berth.theme.REGULAR)) + p.u(18.0) + 2.0
+    if !t.key.is_empty() {
+        wide += v.measure_text(t.key, font(p, 11.5, berth.theme.MEDIUM)) + p.u(8.0 + 12.0)
+    }
+    let x = if t.aside { t.at.x + t.at.w + p.u(8.0) } else { t.at.x + t.at.w / 2.0 - wide / 2.0 }
+    let y = if t.aside { t.at.y + (t.at.h - high) / 2.0 } else { t.at.y + t.at.h + p.u(6.0) }
+    if y + high > s.h - 4.0 { y = t.at.y - high - p.u(6.0) }
+    let left = std.f32.round(std.num.max(std.num.min(x, s.w - wide - 4.0), 4.0))
+    v.col("tip", ui.Box {
+        h: .Fill
+        style: v.style(ui.Style { overlay: true, blocks_input: false })
+        pad: ui.Insets { left, right: 0.0, top: std.f32.round(std.num.max(y, 4.0)), bottom: 0.0 }
+    }) { mut v =>
+        let look = ui.Style {
+            overlay: true
+            blocks_input: false
+            bg: .Some(p.raise)
+            border_w: 1.0
+            border: .Some(p.line)
+            radius: 7.0
+            shadow_blur: 24.0
+            shadow_dy: 8.0
+            shadow_alpha: if p.dark { 0.5 } else { 0.2 }
+            pad: ui.Insets.xy(p.u(9.0), 0.0)
+        }
+        v.row("card", ui.Box {
+            w: .Hug, h: fixed(high), align: .Center, gap: p.u(8.0), style: v.style(look)
+        }) { mut v =>
+            say(mut v, "text", t.text, p, 12.5, berth.theme.REGULAR, p.ink)
+            if !t.key.is_empty() { key(mut v, "key", t.key, p) }
+        }
+    }
+}
+
+/// How wide the chip is that ends a stretch of the graph.
+pub fn chip_wide(mut v: ui.View<berth.app.Msg>, text: str, p: berth.theme.Palette) -> f32 {
+    v.measure_text(text, font(p, 13.5, berth.theme.MEDIUM)) + p.u(18.0 + 6.0 + 12.0)
+}
+
 /// Words to click on, alone. `on`: with a ground.
 pub fn chip(
     mut v: ui.View<berth.app.Msg>,
@@ -425,6 +484,7 @@ priv fn bar(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
             )
             key(mut v, "key", "Ctrl P", p)
         }
+        if tight { tip(mut v, "find", "Find anything, or run a command", "Ctrl P") }
         v.row("settings", ui.Box {
             w: fixed(p.u(32.0))
             h: fixed(p.u(32.0))
@@ -436,6 +496,7 @@ priv fn bar(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
             v.describe_click_label("Settings")
             icon(mut v, "sign", "settings", 19.0, p.soft, p)
         }
+        tip(mut v, "settings", "Settings", "Ctrl ,")
     }
 }
 
@@ -816,13 +877,25 @@ priv fn piece(
 priv fn side(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
     let p = s.pal
     let site = s.at
+    if s.seen.fold_projects {
+        berth.strips.projects(s, mut v)
+        return
+    }
+    let pad = ui.Insets { left: p.u(8.0), right: p.u(8.0), top: p.u(8.0), bottom: p.u(8.0) }
     v.col("side", ui.Box {
         w: fixed(p.u(berth.app.SIDE))
         h: .Fill
-        style: v.style(ui.Style {
-            bg: .Some(p.panel), radius: 12.0, clip_children: true, pad: ui.Insets.all(p.u(8.0))
-        })
+        style: v.style(ui.Style { bg: .Some(p.panel), radius: 12.0, clip_children: true, pad })
     }) { mut v =>
+        v.row("side-head", ui.Box {
+            h: fixed(p.u(30.0))
+            align: .Center
+            pad: ui.Insets { left: p.u(13.0), right: 0.0, top: 0.0, bottom: 0.0 }
+        }) { mut v =>
+            cut(mut v, "title", "Projects", .Fill, p, 12.5, berth.theme.REGULAR, p.faint)
+            berth.strips.folder(s, mut v, false)
+        }
+        v.spacer("under head", fixed(0.0), fixed(p.u(4.0)))
         if s.sites[site].feed.link is .Lost { why } {
             v.col("lost", ui.Box {
                 gap: p.u(3.0)
@@ -837,7 +910,7 @@ priv fn side(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
         }
         let heights = s.side_rows()
         let n = s.sites[site].projects.len()
-        let at = berth.app.rows_at(heights, s.side_top, s.body() - p.u(16.0))
+        let at = berth.app.rows_at(heights, s.side_top, s.side_high())
         rows(mut v, "projects", .Side, .Fill, at) { mut v, i =>
             if i < n { project_row(s, mut v, i, heights[i]) } else {
                 v.row_ix(i, ui.Box {
@@ -928,6 +1001,10 @@ pub fn everywhere(mut v: ui.View<berth.app.Msg>) {
             v.key(.Char { ch }, ui.Mods { cmd: true, shift }, berth.app.Msg.TextBy { by: 1 })
         }
     }
+    v.key(.Char { ch: 'b' }, ctrl, berth.app.Msg.FoldProjects)
+    v.key(.Char { ch: 'b' }, ui.Mods { cmd: true, shift: true }, berth.app.Msg.FoldBoxes)
+    v.key(.Home, ctrl, berth.app.Msg.Oldest)
+    v.key(.End, ctrl, berth.app.Msg.Newest)
     v.key(.PageDown, ui.Mods {}, berth.app.Msg.PageBy { by: 1.0 })
     v.key(.PageUp, ui.Mods {}, berth.app.Msg.PageBy { by: -1.0 })
     v.key(.Escape, ui.Mods {}, berth.app.Msg.Back)
@@ -951,6 +1028,7 @@ pub fn draw(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
             (98u32, berth.app.Msg.AskBuild), (117u32, berth.app.Msg.TakeOffer),
             (116u32, berth.app.Msg.Shell), (102u32, berth.app.Msg.Folder),
             (99u32, berth.app.Msg.CopyPicked), (118u32, berth.app.Msg.RevealAll),
+            (122u32, berth.app.Msg.FullLogs), (48u32, berth.app.Msg.LogsBy { by: 0 }),
             (110u32, berth.app.Msg.Newer), (97u32, berth.app.Msg.Get),
             (101u32, berth.app.Msg.EditUnit),
             (91u32, berth.app.Msg.Span { by: -1 }), (93u32, berth.app.Msg.Span { by: 1 }),
@@ -975,10 +1053,20 @@ pub fn draw(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
         }
         v.key(.Char { ch: 'h' }, ui.Mods { shift: true }, berth.app.Msg.Aside { by: -20 })
         v.key(.Char { ch: 'l' }, ui.Mods { shift: true }, berth.app.Msg.Aside { by: 20 })
+        for (k, by) in [
+            (ui.KeyIn.Char { ch: 'k' }, 1i64), (ui.KeyIn.Up, 1), (ui.KeyIn.Char { ch: 'j' }, -1),
+            (ui.KeyIn.Down, -1)
+        ] {
+            v.key(k, ui.Mods { shift: true }, berth.app.Msg.LogsBy { by })
+        }
         v.col("page", ui.Box { h: .Fill }) { mut v =>
             bar(s, mut v)
             if !(s.page is .Projects) {
                 berth.disk.page(s, mut v)
+                return
+            }
+            if s.fills() {
+                berth.lines.full(s, mut v)
                 return
             }
             if s.folded() { quay(s, mut v) } else { deck(s, mut v) }
@@ -989,7 +1077,11 @@ pub fn draw(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
             }) { mut v =>
                 side(s, mut v)
                 let (list, open) = s.widths()
-                if list > 0.0 { berth.page.project(s, mut v, list) }
+                if s.box_strip() {
+                    berth.strips.boxes(s, mut v)
+                } else if list > 0.0 {
+                    berth.page.project(s, mut v, list)
+                }
                 if open > 0.0 { berth.opened.panel(s, mut v, open) }
             }
         }
@@ -1011,6 +1103,7 @@ pub fn draw(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
         // there.
         let ask = v.spring("ask", if s.ask is .Some(_) { 1.0 } else { 0.0 }, DIALOG)
         if s.ask is .Some(_) || ask > 0.004 { berth.sheet.question(s, mut v, ask) }
+        if s.tip is .Some(t) && t.shown { tip_card(s, mut v, t) }
     }
 }
 

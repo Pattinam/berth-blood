@@ -331,7 +331,7 @@ priv fn said(s: berth.app.App, mut v: ui.View<berth.app.Msg>, b: berth.app.Build
                 } else {
                     p.soft
                 }
-                let from = berth.page.from(l, b.left)
+                let from = berth.lines.from(l, b.left)
                 v.row_ix(i, ui.Box {
                     h: berth.view.fixed(row), align: .Center, pad: ui.Insets.xy(p.u(22.0), 0.0)
                 }) { mut v =>

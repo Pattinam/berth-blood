@@ -174,10 +174,12 @@ priv fn head(
                 mut v, "get", "arrow-down", if wide { "Get an image" } else { "" }, false,
                 if wide { "A" } else { "" }, p, .Get,
             )
+            if !wide { berth.view.tip(mut v, "get", "Get an image", "A") }
             berth.view.button(
                 mut v, "build", "hammer", if wide { "Build" } else { "" }, false,
                 if wide { "B" } else { "" }, p, .AskBuild,
             )
+            if !wide { berth.view.tip(mut v, "build", "Build an image", "B") }
             berth.view.button(
                 mut v,
                 "newer",
@@ -194,6 +196,14 @@ priv fn head(
                 p,
                 .Newer,
             )
+            if !wide {
+                berth.view.tip(
+                    mut v,
+                    "newer",
+                    if newer > 0 { "Fetch $newer newer" } else { "Look for newer ones" },
+                    "N",
+                )
+            }
         }
         berth.view.search(mut v, if room || !images { 210.0 } else { 160.0 }, 34.0, p) { mut v =>
             berth.view.field(
