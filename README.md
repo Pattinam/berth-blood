@@ -25,11 +25,11 @@ Such a build is for the computer it was made on. Podman's socket has to be on, h
 
 What it does, its keys and its settings are in [Berth's README](https://github.com/pattinam/berth#readme).
 
-![The unit file of a container, open to be changed](design/unit.png)
+![One container open: its figures, a graph and its logs](design/container.png)
 
 ## The rest
 
-`CONTRIBUTING.md` says how to work on it, `tools/` holds the scripts.
+`CONTRIBUTING.md` says how to work on it, `src/` holds the code and its tests, `tools/` the scripts.
 
 Apache 2.0, see `LICENSE`. Parts of its window come from
 [BoltTorrent](https://github.com/Piwqust/BoltTorrent/tree/v2.4.1) 2.4.1 by Piwqust; `NOTICE` names everyone's work.
