@@ -52,12 +52,13 @@ sed -i "s/$taken/if (false) { \/\/ berth: the program's own key/" "$keys"
 grep -q "berth: the program's own key" "$keys" || {
     echo "blood-local.sh: Blood $version treats Ctrl Q in another way: look at $keys, and change this script" >&2; exit 2; }
 # And the desktop draws no frame around the window: berth has its own (see tools/ui/berth_frame.c). If `ui` has changed
-# too much for that, the desktop draws one as before, and berth shows no buttons for the window.
+# too much for that, the desktop draws one as before, and berth shows no buttons for the window. The same patch lets two
+# fingers scroll sideways, and gives the window the name of its menu entry, by which the desktop finds its icon.
 if patch -s -f --dry-run -d "$space/pkg/ui" -p1 < "$here/tools/ui/ui-frame.patch" > /dev/null; then
     patch -s -f -d "$space/pkg/ui" -p1 < "$here/tools/ui/ui-frame.patch"
     cp "$here/tools/ui/berth_frame.c" "$space/pkg/ui/linux/"
 else
-    echo "blood-local.sh: tools/ui/ui-frame.patch does not fit Blood $version: the desktop will draw the window's frame" >&2
+    echo "blood-local.sh: tools/ui/ui-frame.patch does not fit Blood $version: the desktop will draw the window's frame, nothing scrolls sideways, and the taskbar may show no icon" >&2
 fi
 # No ending: Blood knows Clang by the name.
 cat > "$work/wgpu-clang" <<W

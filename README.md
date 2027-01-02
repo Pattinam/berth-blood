@@ -20,8 +20,10 @@ unpacked in `~/.local/wgpu-native`:
     ./berth-blood --demo     # two invented computers: try everything, nothing is real
     ./berth-blood            # your own containers
 
-Such a build is for the computer it was made on. Podman's socket has to be on, here and on every other computer:
-`systemctl --user enable --now podman.socket`
+`tools/install.sh` puts it into `~/.local` and your menu, which also gives the window its icon in the taskbar;
+`tools/install.sh --remove` takes it away again. Such a build is for the computer it was made on.
+
+Podman's socket has to be on, here and on every other computer: `systemctl --user enable --now podman.socket`
 
 What it does, its keys and its settings are in [Berth's README](https://github.com/pattinam/berth#readme).
 

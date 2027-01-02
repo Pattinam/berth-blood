@@ -722,65 +722,104 @@ priv fn takes(live: bool, used: u64) -> str {
     if !live { "stopped" } else if used == 0 { "" } else { berth.words.memory(used) }
 }
 
+/// The part of the deck that slides, by the button, two fingers or the wheel: `body` draws each
+/// place that can be seen.
+priv fn slider(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, key: str, w: ui.Sizing,
+    places: Vec<(f32, f32)>, room: f32, body: |mut ui.View<berth.app.Msg>, u64, f32| -> (),
+) {
+    let k = s.pal.k
+    let at = std.num.clamp(s.slide, 0.0, berth.deck.end(places, room))
+    let whole = berth.deck.end(places, 0.0)
+    v.col(key, ui.Box { w, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.row("all", ui.Box { w: fixed(std.f32.ceil(whole * k) + 1.0), h: .Fill }) { mut v =>
+            let x: f32 = 0.0
+            for i in 0..places.len() {
+                let (from, wide) = places[i]
+                // Past the edges there is nothing to see. The figures may leave some more room.
+                if from + wide < at || from > at + room + 190.0 { continue }
+                let left = std.f32.round(from * k)
+                if left > x { v.spacer("before $i", fixed(left - x), fixed(0.0)) }
+                let w = std.f32.ceil(wide * k)
+                body(mut v, i, w)
+                x = left + w
+            }
+        }
+        v.margin_x(-std.f32.round(at * k), 0.0)
+    }
+    if whole <= room { return }
+    v.on_input { move e =>
+        match e.kind {
+            // A plain wheel knows only up and down.
+            .Wheel { dx, dy, .. } => .Send(berth.app.Msg.SlideBy {
+                by: if std.f32.abs(dx) > std.f32.abs(dy) { dx } else { dy }
+            })
+            _ => .Pass
+        }
+    }
+}
+
+/// The button that slides the deck on to what is beyond its edge, and at the end back.
+priv fn slide_on(
+    s: berth.app.App, mut v: ui.View<berth.app.Msg>, places: Vec<(f32, f32)>, room: f32,
+) {
+    let (before, after, next) = berth.deck.hidden(places, s.slide, room)
+    if before + after == 0 { return }
+    chip(
+        mut v, "more", if after > 0 { "Show $after more" } else { "Back to the first" }, true, 12.5,
+        s.pal, .Slide { to: if after > 0 { next } else { 0.0 } },
+    )
+}
+
 priv fn deck(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
     let p = s.pal
     let site = s.at
     // The figures at the right end, and the air before them.
     let plan = s.deck()
-    let first = std.num.min(s.slide, std.num.max(plan.stacks.len(), 1) - 1)
-    let (more, next) = plan.hidden(first, s.deck_wide())
+    let (places, seen) = (plan.places(), s.deck_wide())
     // While boxes come down every picture is a new one.
     let _ = v.spring("falling", (s.falling % 1000000).to_f32(), DIALOG)
     v.row("deck", ui.Box {
         h: fixed(p.u(berth.app.DECK)), pad: ui.Insets.xy(p.u(20.0), 0.0)
     }) { mut v =>
-        v.row("stacks", ui.Box {
-            w: .Fill
-            h: .Fill
-            gap: std.f32.round(26.0 * p.k)
-            style: v.style(ui.Style { clip_children: true })
-        }) { mut v =>
-            for nth in first..plan.stacks.len() {
-                let st = plan.stacks[nth]
-                // Past the edge there is nothing to see.
-                if st.x - plan.stacks[first].x > s.deck_wide() { break }
-                let q = s.sites[site].projects[st.of]
-                let colour = p.project(s.colour(q.name))
-                let (up, n) = (q.up(), q.boxes.len())
-                let under = if !q.live() {
-                    "all $n down"
-                } else if up == n {
-                    "all $n running"
-                } else {
-                    "$up of $n running"
-                }
-                let (wide, base, of) = (plan.wide, p.u(QUAY), st.of)
-                v.col(q.name, ui.Box { w: fixed(std.f32.ceil(st.room * p.k)), h: .Fill }) { mut v =>
-                    stack(s, mut v, st, wide, base, colour)
-                    v.describe_click_label("${q.name}, $under")
-                    v.spacer("top", fixed(0.0), fixed(p.u(4.0)))
-                    v.row("over", ui.Box {
-                        w: .Hug, h: fixed(p.u(20.0)), gap: p.u(8.0), align: .Baseline
-                    }) { mut v =>
-                        say(mut v, "name", q.name, p, 14.0, berth.theme.SEMIBOLD, p.ink)
-                        say(
-                            mut v, "takes", takes(q.live(), s.sites[site].used(q)), p, 13.5,
-                            berth.theme.REGULAR, p.soft,
-                        )
-                    }
-                    v.spacer("boxes", fixed(0.0), fixed(base + p.u(11.0) - p.u(24.0)))
+        slider(s, mut v, "stacks", .Fill, places, seen) { mut v, nth, w =>
+            let st = plan.stacks[nth]
+            let q = s.sites[site].projects[st.of]
+            let colour = p.project(s.colour(q.name))
+            let (up, n) = (q.up(), q.boxes.len())
+            let under = if !q.live() {
+                "all $n down"
+            } else if up == n {
+                "all $n running"
+            } else {
+                "$up of $n running"
+            }
+            let (wide, base, of) = (plan.wide, p.u(QUAY), st.of)
+            v.col(q.name, ui.Box { w: fixed(w), h: .Fill }) { mut v =>
+                stack(s, mut v, st, wide, base, colour)
+                v.describe_click_label("${q.name}, $under")
+                v.spacer("top", fixed(0.0), fixed(p.u(4.0)))
+                v.row("over", ui.Box {
+                    w: .Hug, h: fixed(p.u(20.0)), gap: p.u(8.0), align: .Baseline
+                }) { mut v =>
+                    say(mut v, "name", q.name, p, 14.0, berth.theme.SEMIBOLD, p.ink)
                     say(
-                        mut v, "under", under, p, 12.5, berth.theme.REGULAR,
-                        if q.live() && up < n { p.soft } else { p.faint },
+                        mut v, "takes", takes(q.live(), s.sites[site].used(q)), p, 13.5,
+                        berth.theme.REGULAR, p.soft,
                     )
                 }
-                v.on_input { move e =>
-                    match e.kind {
-                        .Down { button, .. } if button is .Left => .Send(berth.app.Msg.Deck {
-                            of, who: st.hit(e.x / p.k, (base - e.y) / p.k, wide)
-                        })
-                        _ => .Pass
-                    }
+                v.spacer("boxes", fixed(0.0), fixed(base + p.u(11.0) - p.u(24.0)))
+                say(
+                    mut v, "under", under, p, 12.5, berth.theme.REGULAR,
+                    if q.live() && up < n { p.soft } else { p.faint },
+                )
+            }
+            v.on_input { move e =>
+                match e.kind {
+                    .Down { button, .. } if button is .Left => .Send(berth.app.Msg.Deck {
+                        of, who: st.hit(e.x / p.k, (base - e.y) / p.k, wide)
+                    })
+                    _ => .Pass
                 }
             }
         }
@@ -824,23 +863,11 @@ priv fn deck(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
                     p.soft,
                 )
             }
-            if more > 0 || first > 0 {
+            if berth.deck.end(places, seen) > 0.0 {
                 v.spacer("over more", fixed(0.0), fixed(p.u(4.0)))
-                chip(
-                    mut v, "more", if more > 0 { "Show $more more" } else { "Back to the first" },
-                    true, 12.5, p, .Slide { to: if more > 0 { next } else { 0 } },
-                )
+                slide_on(s, mut v, places, seen)
             }
         }
-    }
-}
-
-/// In MB; what takes next to nothing is seen all the same.
-priv fn boxed(s: berth.app.App, id: str) -> u64 {
-    if s.sites[s.at].use_at(id) is .Some(u) {
-        std.num.max(s.sites[s.at].uses[u].boxed >> 20, 16)
-    } else {
-        16
     }
 }
 
@@ -849,48 +876,38 @@ priv fn boxed(s: berth.app.App, id: str) -> u64 {
 priv fn quay(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
     let p = s.pal
     let site = s.at
-    let (mb, many) = (0u64, 0u64)
-    for q in s.sites[site].projects {
-        if q.boxes.is_empty() { continue }
-        many += 1
-        for i in 0..q.boxes.len() { mb += boxed(s, q.boxes[i].id) }
-    }
-    let room = s.w / p.k - 40.0 - 130.0
-    // So wide that all of it fits, but a little is not made to look like much.
-    let scale = std.num.clamp(
-        (room - many.to_f32() * 26.0) / std.num.max(mb, 1).to_f32(), 0.02, 0.24,
-    )
+    let quay = s.quay()
     v.row("quay", ui.Box {
         h: fixed(p.u(berth.app.QUAY))
         gap: p.u(22.0)
         pad: ui.Insets { left: p.u(20.0), right: p.u(20.0), top: p.u(4.0), bottom: 0.0 }
     }) { mut v =>
-        v.row("rows", ui.Box {
-            w: .Fill, h: .Fill, gap: p.u(26.0), style: v.style(ui.Style { clip_children: true })
-        }) { mut v =>
-            for q in s.sites[site].projects {
-                if q.boxes.is_empty() { continue }
-                let colour = p.project(s.colour(q.name))
-                v.col(q.name, ui.Box { w: .Hug, h: .Fill, gap: p.u(6.0) }) { mut v =>
-                    v.on_click(berth.app.Msg.Project { name: q.name.clone() })
-                    v.row("over", ui.Box { w: .Hug, gap: p.u(8.0), align: .Baseline }) { mut v =>
-                        say(mut v, "name", q.name, p, 14.0, berth.theme.SEMIBOLD, p.ink)
-                        say(
-                            mut v, "takes", takes(q.live(), s.sites[site].used(q)), p, 13.5,
-                            berth.theme.REGULAR, p.soft,
+        slider(
+            s, mut v, "rows", fixed(p.u(quay.room)), quay.places, quay.room,
+        ) { mut v, nth, w =>
+            let q = s.sites[site].projects[quay.of[nth]]
+            let colour = p.project(s.colour(q.name))
+            v.col(q.name, ui.Box { w: fixed(w), h: .Fill, gap: p.u(6.0) }) { mut v =>
+                v.on_click(berth.app.Msg.Project { name: q.name.clone() })
+                v.row("over", ui.Box { w: .Hug, gap: p.u(8.0), align: .Baseline }) { mut v =>
+                    say(mut v, "name", q.name, p, 14.0, berth.theme.SEMIBOLD, p.ink)
+                    say(
+                        mut v, "takes", takes(q.live(), s.sites[site].used(q)), p, 13.5,
+                        berth.theme.REGULAR, p.soft,
+                    )
+                }
+                v.row("boxes", ui.Box { w: .Hug, gap: p.u(2.0) }) { mut v =>
+                    for i in 0..q.boxes.len() {
+                        piece(
+                            mut v, i, s.sites[site].state(q.boxes[i]), colour,
+                            s.piece(q.boxes[i].id, quay.scale), p,
                         )
-                    }
-                    v.row("boxes", ui.Box { w: .Hug, gap: p.u(2.0) }) { mut v =>
-                        for i in 0..q.boxes.len() {
-                            piece(
-                                mut v, i, s.sites[site].state(q.boxes[i]), colour,
-                                std.num.max(boxed(s, q.boxes[i].id).to_f32() * scale, 4.0), p,
-                            )
-                        }
                     }
                 }
             }
         }
+        v.spacer("between", .Fill, fixed(0.0))
+        slide_on(s, mut v, quay.places, quay.room)
         let room = s.sites[site].room
         v.col("figures", ui.Box { w: .Hug, align: .End }) { mut v =>
             say(

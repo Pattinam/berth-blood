@@ -35,29 +35,33 @@ pub struct Plan {
     pub stacks: Vec<Stack>
 }
 
-/// Seen with stack `first` at the left edge, is this one whole?
-priv fn Plan.whole(p: Plan, first: u64, i: u64, width: f32) -> bool {
-    i == first || i > first && p.stacks[i].x + p.stacks[i].room - p.stacks[first].x <= width
+/// Where the stacks stand, and how much room each takes.
+pub fn Plan.places(p: Plan) -> Vec<(f32, f32)> { [(s.x, s.room) for s in p.stacks] }
+
+/// How far the deck slides at most.
+pub fn end(places: Vec<(f32, f32)>, width: f32) -> f32 {
+    let far = width
+    for (x, room) in places { far = std.num.max(far, x + room) }
+    far - width
 }
 
-/// So many of the stacks are not seen whole at the right, and which is the first of them.
-pub fn Plan.hidden(p: Plan, first: u64, width: f32) -> (u64, u64) {
-    for i in first..p.stacks.len() {
-        if !p.whole(first, i, width) { return (p.stacks.len() - i, i) }
+/// Slid as little as possible, so that one at `x` is seen whole; one wider than the deck from its
+/// beginning.
+pub fn reveal(at: f32, width: f32, x: f32, room: f32) -> f32 {
+    std.num.min(std.num.max(at, x + room - width), x)
+}
+
+/// How many are not seen whole on the left, how many on the right, and where to slide for those.
+pub fn hidden(places: Vec<(f32, f32)>, at: f32, width: f32) -> (u64, u64, f32) {
+    let (before, after, next) = (0u64, 0u64, at)
+    for (x, room) in places {
+        if x < at - 1.0 { before += 1 }
+        if x + room > at + width + 1.0 && x >= at + 1.0 {
+            if after == 0 { next = x }
+            after += 1
+        }
     }
-    (0, p.stacks.len())
-}
-
-/// Slid as little as possible, so that stack `i` is seen whole.
-pub fn Plan.reveal(p: Plan, first: u64, i: u64, width: f32) -> u64 {
-    if p.stacks.is_empty() { return 0 }
-    let at = std.num.min(first, p.stacks.len() - 1)
-    if i < at { return i }
-    while !p.whole(at, i, width) { at += 1 }
-    // No room is left empty at the right while there are more at the left.
-    let last = p.stacks.len() - 1
-    while at > 0 && p.whole(at - 1, last, width) && p.whole(at - 1, i, width) { at -= 1 }
-    at
+    (before, after, next)
 }
 
 pub fn boxes(bytes: u64, unit: u64) -> u64 {

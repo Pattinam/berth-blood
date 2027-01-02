@@ -23,10 +23,25 @@ test "boxes grow until all that runs fits" {
     // The user's own size is kept, even when some then are past the edge: the deck slides.
     let own = berth.deck.plan(many, 900.0, 32)
     assert own.unit == 32 && own.stacks.len() == 6
-    let (more, next) = own.hidden(0, 900.0)
-    assert more > 0 && next + more == 6
-    assert own.reveal(0, next, 900.0) > 0 && own.reveal(next, 0, 900.0) == 0
-        && own.reveal(0, 0, 900.0) == 0
+    assert own.stacks[4].x > 900.0 && berth.deck.end(own.places(), 900.0) > 0.0
+}
+
+test "the deck slides to each of them and no further" {
+    let all: Vec<(f32, f32)> = [(0.0, 300.0), (320.0, 300.0), (640.0, 300.0), (960.0, 100.0)]
+    assert berth.deck.end(all, 500.0) == 560.0 && berth.deck.end([all[0]], 500.0) == 0.0
+    assert berth.deck.hidden(all, 0.0, 500.0) == (0, 3, 320.0)
+    assert berth.deck.hidden(all, 320.0, 500.0) == (1, 2, 640.0)
+    assert berth.deck.hidden(all, 560.0, 500.0) == (2, 0, 560.0)
+    assert berth.deck.reveal(0.0, 500.0, 640.0, 300.0) == 440.0
+    assert berth.deck.reveal(560.0, 500.0, 320.0, 300.0) == 320.0
+    // It is there already.
+    assert berth.deck.reveal(440.0, 500.0, 640.0, 300.0) == 440.0
+    assert berth.deck.reveal(0.0, 500.0, 100.0, 900.0) == 100.0
+    // However wide one is, each press goes on, and in the end nothing is left on the right.
+    let wide: Vec<(f32, f32)> = [(0.0, 200.0), (220.0, 900.0), (1140.0, 80.0)]
+    let (at, most) = (0.0f32, berth.deck.end(wide, 500.0))
+    for _ in 0..3u64 { at = std.num.min(berth.deck.hidden(wide, at, 500.0).2, most) }
+    assert at == most && berth.deck.hidden(wide, at, 500.0).1 == 0
 }
 
 test "running projects never give way to stopped ones" {
@@ -50,7 +65,7 @@ test "nothing at all is no trouble" {
     assert berth.deck.plan([pile(true, [])], 900.0, 0).stacks.is_empty()
     // Without any room the first is still there, cut at the edge.
     let p = berth.deck.plan([pile(true, [64])], 0.0, 0)
-    assert p.stacks.len() == 1 && p.hidden(0, 0.0) == (0, 1)
+    assert p.stacks.len() == 1 && p.stacks[0].x == 0.0
 }
 
 test "every icon has its strokes, and a name that can be asked for" {

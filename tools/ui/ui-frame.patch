@@ -1,3 +1,21 @@
+--- a/linux/shaders.wgsl.inc
++++ b/linux/shaders.wgsl.inc
+@@ -397,6 +397,15 @@
+     out_col = quad_col + out_col * (1.0 - fill_cov);
+     out_col = out_col * clip_cov;
+     if (out_col.a <= 0.0005) { discard; }
++    // berth: the round corners of its window. The desktop blends what the target has encoded, so there the
++    // coverage has to be in that, and not in the light: else the corners get a white fringe.
++    if (out_col.a < 1.0 && max_rad > 0.01 && all(q.rect.xy <= vec2<f32>(0.0)) && all(q.rect.zw >= u.viewport_pt) &&
++        fill.w > 0.999) {
++        let whole = out_col.rgb / out_col.a;
++        out_col = vec4<f32>(txb_srgb_decode(txb_srgb_encode(whole.r) * out_col.a),
++                            txb_srgb_decode(txb_srgb_encode(whole.g) * out_col.a),
++                            txb_srgb_decode(txb_srgb_encode(whole.b) * out_col.a), out_col.a);
++    }
+     // A constant fill has no ramp to band; dither only where the shadow ramp is visible.
+     if (has_shadow) {
+         out_col = vec4<f32>(ign_dither_srgb(in.pos.xy, out_col), out_col.a);
 --- a/linux/shell_linux.c
 +++ b/linux/shell_linux.c
 @@ -1167,7 +1167,8 @@
@@ -45,7 +63,47 @@
      uint32_t btn = 0u;
      if (wayland_button_code(button, &btn)) {
          bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
-@@ -1151,6 +1156,7 @@
+@@ -895,21 +900,27 @@
+     }
+ }
+ // Wayland scrolls down by positive points; EV_SCROLL uses content-motion sign, 120 pt/notch on Linux.
++static int32_t berth_discrete_x;
+ static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl_fixed_t v) {
+     (void)p; (void)t;
+     LinuxShell *s = d;
+-    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
+-    int32_t disc = s->axis_discrete_y;
+-    s->axis_discrete_y = 0;
++    // berth: and sideways, which `ui` leaves out.
++    bool aside = axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL;
++    if (!aside && axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
++    int32_t disc = aside ? berth_discrete_x : s->axis_discrete_y;
++    if (aside) berth_discrete_x = 0;
++    else s->axis_discrete_y = 0;
+     double dy = s->axis_fine
+         ? -wl_fixed_to_double(v)
+         : (disc != 0 ? -(double)disc * 120.0 : -wl_fixed_to_double(v) * 12.0);
+     uint32_t wflag = s->axis_fine ? UI_WHEEL_PRECISE : UI_WHEEL_NOTCH;
+-    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st) | wflag, .b = clamp_fp16(dy), .t_ns = mono_ns() });
++    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st) | wflag,
++        .a = aside ? clamp_fp16(dy) : 0, .b = aside ? 0 : clamp_fp16(dy), .t_ns = mono_ns() });
+ }
+ static void ptr_frame(void *d, struct wl_pointer *p) {
+     (void)p;
+     ((LinuxShell *)d)->axis_discrete_y = 0;
++    berth_discrete_x = 0;
+ }
+ static void ptr_source(void *d, struct wl_pointer *p, uint32_t source) {
+     (void)p;
+@@ -919,6 +930,7 @@
+ static void ptr_discrete(void *d, struct wl_pointer *p, uint32_t axis, int32_t v) {
+     (void)p;
+     if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) ((LinuxShell *)d)->axis_discrete_y += v;
++    else berth_discrete_x += v;
+ }
+ static const struct wl_pointer_listener ptr_l = {
+     .enter = ptr_enter, .leave = ptr_leave, .motion = ptr_motion, .button = ptr_button, .axis = ptr_axis,
+@@ -1151,6 +1163,7 @@
          if (*st == XDG_TOPLEVEL_STATE_MAXIMIZED) s->pending_exact = true;
          if (xdg_state_bounds_size(*st)) s->pending_fixed = true;
      }
@@ -53,7 +111,7 @@
  }
  static void top_close(void *d, struct xdg_toplevel *t) {
      (void)t;
-@@ -1358,7 +1364,7 @@
+@@ -1358,7 +1371,7 @@
  };
  #endif
  
@@ -62,7 +120,16 @@
  static const struct zxdg_toplevel_decoration_v1_listener deco_l = { .configure = deco_configure };
  
  static void layer_configure(void *data, struct zwlr_layer_surface_v1 *surface,
-@@ -1586,6 +1592,7 @@
+@@ -1579,6 +1592,8 @@
+     size_t o = 0;
+     for (size_t i = 0; title[i] && o + 1 < cap; i++) {
+         char c = title[i];
++        // berth: the desktop finds the icon by this name, and berth-blood.desktop has no brackets.
++        if (c == '(' || c == ')') continue;
+         if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+         out[o++] = (c == ' ') ? '-' : c;
+     }
+@@ -1586,6 +1601,7 @@
  }
  
  static void destroy_toplevel(LinuxShell *s) {
@@ -70,7 +137,7 @@
      if (s->deco) { zxdg_toplevel_decoration_v1_destroy(s->deco); s->deco = NULL; }
      if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
      if (s->xdg_surf) { xdg_surface_destroy(s->xdg_surf); s->xdg_surf = NULL; }
-@@ -1609,6 +1616,7 @@
+@@ -1609,6 +1625,7 @@
      xdg_surface_add_listener(s->xdg_surf, &surf_l, s);
      s->xdg_top = xdg_surface_get_toplevel(s->xdg_surf);
      if (!s->xdg_top) return false;
@@ -78,7 +145,7 @@
      xdg_toplevel_add_listener(s->xdg_top, &top_l, s);
      xdg_toplevel_set_title(s->xdg_top, s->title);
      xdg_toplevel_set_app_id(s->xdg_top, app_id);
-@@ -1618,9 +1626,7 @@
+@@ -1618,9 +1635,7 @@
          s->deco = zxdg_decoration_manager_v1_get_toplevel_decoration(s->deco_mgr, s->xdg_top);
          if (s->deco) {
              zxdg_toplevel_decoration_v1_add_listener(s->deco, &deco_l, s);
@@ -89,21 +156,3 @@
              zxdg_toplevel_decoration_v1_set_mode(s->deco, mode);
          }
      }
---- a/linux/shaders.wgsl.inc
-+++ b/linux/shaders.wgsl.inc
-@@ -397,6 +397,15 @@
-     out_col = quad_col + out_col * (1.0 - fill_cov);
-     out_col = out_col * clip_cov;
-     if (out_col.a <= 0.0005) { discard; }
-+    // berth: the round corners of its window. The desktop blends what the target has encoded, so there the
-+    // coverage has to be in that, and not in the light: else the corners get a white fringe.
-+    if (out_col.a < 1.0 && max_rad > 0.01 && all(q.rect.xy <= vec2<f32>(0.0)) && all(q.rect.zw >= u.viewport_pt) &&
-+        fill.w > 0.999) {
-+        let whole = out_col.rgb / out_col.a;
-+        out_col = vec4<f32>(txb_srgb_decode(txb_srgb_encode(whole.r) * out_col.a),
-+                            txb_srgb_decode(txb_srgb_encode(whole.g) * out_col.a),
-+                            txb_srgb_decode(txb_srgb_encode(whole.b) * out_col.a), out_col.a);
-+    }
-     // A constant fill has no ramp to band; dither only where the shadow ramp is visible.
-     if (has_shadow) {
-         out_col = vec4<f32>(ign_dither_srgb(in.pos.xy, out_col), out_col.a);

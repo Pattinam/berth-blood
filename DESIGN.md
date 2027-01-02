@@ -29,6 +29,8 @@ What the Blood version cannot do, because `ui` cannot on Linux yet:
 - no frame of our own: the desktop draws a title bar above ours. `tools/blood-local.sh` changes that in its copy
   (`tools/ui/`): there our bar moves the window and has its three buttons, and the edges resize it. What is missing
   beside Rust is the shadow. Without the script, or if Blood has changed too much for it, the desktop's frame is back;
+- it does not hear of two fingers that move sideways, and names its window after the title, by which the desktop finds
+  no icon. The same script changes both;
 - it does not hear that the desktop has minimized it, so it goes into the tray only when it is closed, or by its own
   button;
 - it cannot bring its window to the front: it closes it and opens it anew, and the desktop puts that in front;

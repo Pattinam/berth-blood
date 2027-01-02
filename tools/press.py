@@ -9,6 +9,7 @@
   click  double                  the left button
   drag:X,Y                       pressed where the pointer is, let go there
   scroll:N                       N points down (up, if less than 0)
+  aside:N                        N points to the right (left, if less than 0)
                                  (GPUI ignores it: KWin does not say from which device it comes)
   wait:SECONDS
   shot:FILE.png                  a picture of the screen
@@ -116,6 +117,8 @@ class Desk:
             self.fake(2, 0x110, 0)
         elif what == "scroll":
             self.fake(3, 0, round(float(of) * 256))
+        elif what == "aside":
+            self.fake(3, 1, round(float(of) * 256))
         elif what == "wait":
             time.sleep(float(of))
         elif what == "run":

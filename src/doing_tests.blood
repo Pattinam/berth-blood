@@ -287,21 +287,47 @@ test "what lies beyond the deck can be shown" {
     d.put(.Resize { width: 940.0, height: 1200.0 })
     d.send(.Size { w: 940.0, h: 1200.0, focused: true })
     d.press("ctrl-= ctrl-= ctrl-=")
-    let (more, next) = d.s.deck().hidden(0, d.s.deck_wide())
-    assert d.s.slide == 0 && more > 0
+    let (_, places, room) = d.s.sliding()
+    let most = berth.deck.end(places, room)
+    let (_, more, next) = berth.deck.hidden(places, 0.0, room)
+    assert d.s.slide == 0.0 && more > 0 && most > 0.0
     d.send(.Slide { to: next })
-    assert d.s.slide > 0
+    assert d.s.slide > 0.0
+    d.send(.Slide { to: 0.0 })
+    // Two fingers along it, or a plain wheel; and not past its ends.
+    for (dx, dy) in [(20.0f32, 1.0f32), (0.0f32, 20.0f32)] {
+        d.put(.Wheel { x: 200.0, y: 150.0, dx, dy })
+        assert d.s.slide > 0.0 && d.s.slide < most
+        d.put(.Wheel { x: 200.0, y: 150.0, dx: dx * 1000.0, dy: dy * 1000.0 })
+        assert std.f32.abs(d.s.slide - most) < 0.01
+        d.put(.Wheel { x: 200.0, y: 150.0, dx: dx * -1000.0, dy: dy * -1000.0 })
+        assert d.s.slide == 0.0
+    }
+    // The window coming to the front leaves it where it was put.
+    d.put(.Wheel { x: 200.0, y: 150.0, dx: 20.0, dy: 0.0 })
+    let put = d.s.slide
+    d.send(.Size { w: 940.0, h: 1200.0, focused: false })
+    d.send(.Size { w: 940.0, h: 1200.0, focused: true })
+    assert d.s.slide == put
     // What is chosen comes into view by itself.
     d.press("g g")
     d.press("j j")
-    assert d.s.slide > 0
+    assert d.s.slide > 0.0
     d.press("g g")
-    assert d.s.slide == 0
+    assert d.s.slide == 0.0
+    // And so in the folded deck, which slides too.
+    d.press("j j l enter")
+    assert d.s.drawer && d.s.slide > 0.0
+    d.put(.Wheel { x: 200.0, y: 90.0, dx: -9000.0, dy: 0.0 })
+    assert d.s.slide == 0.0
+    d.press("esc")
+    d.press("h g g")
+    assert !d.s.drawer && d.s.slide == 0.0
     // With room for all there is nowhere to slide.
     d.press("j j ctrl-0")
     d.put(.Resize { width: 1900.0, height: 900.0 })
     d.send(.Size { w: 1900.0, h: 900.0, focused: true })
-    assert d.s.slide == 0
+    assert d.s.slide == 0.0
 }
 
 test "every page and question can be drawn at every size" {

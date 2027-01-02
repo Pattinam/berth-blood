@@ -199,7 +199,9 @@ pub enum Msg {
     /// Text larger (1), smaller (-1), or of the usual size.
     TextBy { by: i64 }
     /// The deck, slid so that this stack is the first.
-    Slide { to: u64 }
+    Slide { to: f32 }
+    /// Two fingers or the wheel, in points.
+    SlideBy { by: f32 }
     SearchSettings
     Shelfing { change: ui.FieldChange }
     Detailing { change: ui.FieldChange }
@@ -436,8 +438,9 @@ pub struct App {
     /// The clipboard is wanted for it.
     pub wants_paste: bool = false
 
-    /// The deck begins with this stack.
-    pub slide: u64 = 0
+    /// So far the deck is slid, in points of the usual size; and whether that was the folded one.
+    pub slide: f32 = 0.0
+    slid_folded: bool = false
     /// Only these are offered: what can be done with one thing.
     pub only_items: Vec<Item> = []
     pub find_hint: str = ""
@@ -765,6 +768,15 @@ pub fn App.box_rows(s: App) -> Vec<f32> {
 fn App.settle(mut s: App) {
     s.side_top = within(s.side_top, sum(s.side_rows()), s.side_high())
     s.boxes_top = within(s.boxes_top, sum(s.box_rows()), s.table())
+    // Folded and whole it has other places.
+    if s.folded() != s.slid_folded {
+        s.slid_folded = s.folded()
+        s.show_chosen()
+    }
+    if s.slide != 0.0 {
+        let (_, places, room) = s.sliding()
+        s.slide = std.num.clamp(s.slide, 0.0, berth.deck.end(places, room))
+    }
     s.found_top = within(s.found_top, s.items.len().to_f32() * s.pal.u(FOUND_ROW), s.found_high())
     if !(s.page is .Projects) {
         let n = s.shelf().len()
@@ -1129,11 +1141,67 @@ fn App.show_only(mut s: App, who: i64) {
 
 /// Slides the deck so that a project's stack is on it.
 fn App.show_stack(mut s: App, project: u64) {
-    if s.folded() { return }
+    let (of, places, room) = s.sliding()
+    for i in 0..of.len() {
+        if of[i] == project {
+            s.slide = berth.deck.reveal(s.slide, room, places[i].0, places[i].1)
+        }
+    }
+}
+
+/// What slides now, the deck or its one line: the project of each place, the places, and the room
+/// for them.
+pub fn App.sliding(s: App) -> (Vec<u64>, Vec<(f32, f32)>, f32) {
+    if s.folded() {
+        let q = s.quay()
+        return (q.of.clone(), q.places.clone(), q.room)
+    }
     let plan = s.deck()
-    let nth: u64 = 0
-    for i in 0..plan.stacks.len() { if plan.stacks[i].of == project { nth = i } }
-    s.slide = plan.reveal(s.slide, nth, s.deck_wide())
+    ([x.of for x in plan.stacks], plan.places(), s.deck_wide())
+}
+
+/// The deck on one line: which projects, where they stand, and how wide one MB is.
+pub struct Quay { pub of: Vec<u64>, pub places: Vec<(f32, f32)>, pub room: f32, pub scale: f32 }
+
+/// In MB; what takes next to nothing is seen all the same.
+priv fn App.boxed(s: App, id: str) -> u64 {
+    if s.sites[s.at].use_at(id) is .Some(u) {
+        std.num.max(s.sites[s.at].uses[u].boxed >> 20, 16)
+    } else {
+        16
+    }
+}
+
+/// How wide a container is on the quay.
+pub fn App.piece(s: App, id: str, scale: f32) -> f32 {
+    std.num.max(s.boxed(id).to_f32() * scale, 4.0)
+}
+
+pub fn App.quay(s: App) -> Quay {
+    let site = s.at
+    let of = [
+        i for i in 0..s.sites[site].projects.len() if !s.sites[site].projects[i].boxes.is_empty()
+    ]
+    let mb: u64 = 0
+    for i in of { for c in s.sites[site].projects[i].boxes { mb += s.boxed(c.id) } }
+    let room = s.w / s.pal.k - 40.0 - 130.0
+    // So wide that all of it fits, but a little is not made to look like much.
+    let scale = std.num.clamp(
+        (room - of.len().to_f32() * 26.0) / std.num.max(mb, 1).to_f32(), 0.0, 0.24,
+    )
+    let places: Vec<(f32, f32)> = []
+    let x: f32 = 0.0
+    for i in of {
+        let wide: f32 = 0.0
+        for c in s.sites[site].projects[i].boxes { wide += s.piece(c.id, scale) + 2.0 }
+        let name = berth.words.letters(s.sites[site].projects[i].name).to_f32()
+        wide = std.num.max(wide, name * 8.2 + 62.0)
+        places.push((x, wide))
+        x += wide + 26.0
+    }
+    // The button needs some of the room.
+    if berth.deck.end(places, room) > 0.0 { room -= 130.0 }
+    Quay { of, places, room, scale }
 }
 
 /// After the deck has become wider, narrower or whole again.
@@ -1178,7 +1246,7 @@ pub fn App.go_to(mut s: App, i: u64) {
     s.boxes_top = 0.0
     s.keep_seen = true
     s.ready = true
-    s.slide = 0
+    s.slide = 0.0
     s.picked = []
     s.shelf_at = 0
     s.look_at_logs()
@@ -1310,7 +1378,6 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.focused && !focused { s.left = true }
             s.focused = focused
             s.keep_size()
-            if s.slide > 0 { s.show_chosen() }
         }
         .Down => if s.finder {
             s.find_step(1)
@@ -1369,6 +1436,7 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .Slide { to } => s.slide = to
+        .SlideBy { by } => s.slide += by / s.pal.k
         // A click says which one, and leaves everything where it is. It opens with the second. Then
         // the rows move up, and one click too many would meet another.
         .Box { id, twice } => if s.ns >= s.settled {
