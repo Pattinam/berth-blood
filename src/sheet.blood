@@ -671,8 +671,8 @@ priv const KEYS: [(str, str, str); 43] = [
 priv const ABOUT: [(str, str, str); 3] = [
     ("Berth", "Version ${berth.VERSION}, in Blood.", ""),
     (
-        "Licence",
-        "Apache License, version 2.0. It comes without any warranty.",
+        "License",
+        "Copyright 2026-2027 Arun Chandrasekaran. Apache License, version 2.0. It comes without any warranty.",
         "",
     ),
     (

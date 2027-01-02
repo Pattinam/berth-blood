@@ -32,6 +32,8 @@ The code is in `src/`, the tests of `x.blood` beside it in `x_tests.blood`.
   it holds only the two of the README, which `tools/pictures.py` makes when they are out of date.
 - `tools/icons-to-blood.py` turns `assets/icons` into strokes.
 - No real project, computer or person in code, tests, pictures or commits.
+- Code taken from elsewhere is named at the top of its file and in `NOTICE`, and its license has to fit Apache 2.0.
+  So nothing of BoltTorrent after 2.4.1, for it is under the GPL since then.
 
 End commits with `Signed-off-by:` (`git commit -s`): it says that you may give the change away under Apache 2.0
 ([DCO](https://developercertificate.org)).

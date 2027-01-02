@@ -380,3 +380,12 @@ test "what systemd stopped is still there" {
     let _ = d.s.hear(0, .Listing { all: without, empty })
     assert d.s.sites[0].now_called("new") == "unit:printer.service"
 }
+
+test "a card is nearly whole early and never turns back" {
+    assert berth.view.lead(-1.0) == 0.0 && berth.view.lead(0.0) == 0.0
+    assert berth.view.lead(1.0) == 1.0 && berth.view.lead(2.0) == 1.0
+    assert berth.view.lead(0.4) > 0.95
+    for i in 1..101u64 {
+        assert berth.view.lead(i.to_f32() / 100.0) >= berth.view.lead((i - 1).to_f32() / 100.0)
+    }
+}

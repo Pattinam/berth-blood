@@ -31,5 +31,5 @@ What it does, its keys and its settings are in [Berth's README](https://github.c
 
 `CONTRIBUTING.md` says how to work on it, `src/` holds the code and its tests, `tools/` the scripts.
 
-Apache 2.0, see `LICENSE`. Parts of its window come from
-[BoltTorrent](https://github.com/Piwqust/BoltTorrent/tree/v2.4.1) 2.4.1 by Piwqust; `NOTICE` names everyone's work.
+Copyright 2026-2027 Arun Chandrasekaran. Apache 2.0, see [LICENSE](LICENSE). Parts of the window come from
+[BoltTorrent](https://github.com/Piwqust/BoltTorrent/tree/v2.4.1) 2.4.1 by Piwqust; [NOTICE](NOTICE) names everyone's work.

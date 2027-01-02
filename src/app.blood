@@ -40,7 +40,7 @@ pub fn Section.about(s: Section) -> str {
         .Usage => "What Berth itself needs, and how quickly it answers"
         .Computers => "Where your containers run"
         .Keys => "Everything can be done from the keyboard"
-        .About => "Version, licence and thanks"
+        .About => "Version, license and thanks"
     }
 }
 
