@@ -12,6 +12,9 @@ The code is in `src/`, the tests of `x.blood` beside it in `x_tests.blood`.
   and `build_sheet.blood` hold those to run and to build, `run_image.blood` and `build_image.blood` what they mean.
 - `logs.blood` says where the logs are, how high they are and what of them is seen, `strip.blood` how the left panes
   fold and when a button says what it does. `lines.blood` and `strips.blood` draw these.
+- `frame.blood` is the window's own frame, and `frame.c` its way to `tools/ui/berth_frame.c`, which
+  `tools/blood-local.sh` puts into its copy of Blood's `ui` with `tools/ui/ui-frame.patch`. When a new Blood no longer
+  fits, the script says so: make the patch anew.
 - `view.blood`, `page.blood`, `opened.blood`, `disk.blood`, `sheet.blood`, `sheets.blood` draw the rest. `theme.blood`
   has the colours.
 - `demo.blood` invents two computers, for `--demo`, the tests and the pictures.

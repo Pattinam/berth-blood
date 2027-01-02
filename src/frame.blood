@@ -1,0 +1,72 @@
+/// The window's frame. `ui` always has the desktop draw one, and knows no other. In the copy of it
+/// that `tools/blood-local.sh` makes (`tools/ui/berth_frame.c`) the desktop draws none: then the
+/// bar moves the window and carries its buttons, as in Rust (`src/chrome.rs`).
+namespace berth.frame
+
+pub extern service Desk {
+    fn berth_frame(what: u32) -> u32 = "berth_frame"
+}
+
+/// How the window is now.
+@derive(Copy, Eq, Show)
+pub struct Look {
+    /// The frame is berth's to draw.
+    pub own: bool = false
+    pub maximized: bool = false
+    /// It fills the screen, or stands against an edge of it.
+    pub fixed: bool = false
+}
+
+/// What berth asks of the desktop.
+@derive(Copy, Eq, Show)
+pub enum Wish {
+    /// The window goes with the pointer, as long as the button is down.
+    Move
+    /// As large as it can be, or back.
+    Zoom
+    Minimize
+    /// The desktop's own menu for a window, where the pointer is.
+    Menu
+    /// The next window opens as large as it can be.
+    Large
+}
+
+/// How round the window's corners are.
+pub const RADIUS: f32 = 12.0
+
+/// The buttons and the air before them: so much less has the rest of the bar.
+pub const BUTTONS: f32 = 102.0
+
+pub fn read(bits: u32) -> Look {
+    Look { own: bits % 2 == 1, maximized: bits / 2 % 2 == 1, fixed: bits / 4 % 2 == 1 }
+}
+
+pub fn look() -> Look needs { Desk } { read(Desk.berth_frame(0u32)) }
+
+pub fn ask(w: Wish) needs { Desk } {
+    let _ = Desk.berth_frame(match w {
+        .Move => 1u32, .Zoom => 2u32, .Minimize => 3u32, .Menu => 4u32, .Large => 5u32
+    })
+}
+
+/// A window that stands against something has no round corners, and a frame of the desktop's has
+/// its own.
+pub fn Look.corner(l: Look) -> f32 {
+    if l.own && !l.maximized && !l.fixed { RADIUS } else { 0.0 }
+}
+
+pub fn berth.app.App.framed(mut s: berth.app.App, l: Look) {
+    s.frame = l
+    s.pal.corner = l.corner()
+}
+
+/// The size of the window, for the next one. What it has while it is maximized is not its own.
+pub fn berth.app.App.keep_size(mut s: berth.app.App) {
+    let (w, h) = if s.frame.maximized || s.frame.fixed { s.seen.size() } else { (s.w, s.h) }
+    s.seen.window = "[$w,$h,${s.frame.maximized}]"
+}
+
+/// The button that puts the window away: into the tray, if the settings say so.
+pub fn berth.app.App.put_by(mut s: berth.app.App) {
+    if s.stays() && s.prefs.tray is .Both { s.goes_away() } else { s.wish = .Some(.Minimize) }
+}

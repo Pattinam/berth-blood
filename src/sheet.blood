@@ -13,7 +13,7 @@ pub fn over(
     v.stack(key, ui.Box {
         h: .Fill
         style: v.style(ui.Style {
-            overlay: true, blocks_input: live, bg: .Some(p.smoke.scale_alpha(t))
+            overlay: true, blocks_input: live, bg: .Some(p.smoke.scale_alpha(t)), radius: p.corner
         })
     }) { mut v =>
         if live {
@@ -579,7 +579,7 @@ priv const ROWS: (str, str, str) = (
 priv const TRAY: (str, str, str) = (
     "Stay in the tray when",
     "The links stay up, and Berth is back at once. Ctrl Q ends it",
-    "tray icon background close quit hide window",
+    "tray icon background minimize close quit hide window",
 )
 priv const MOVES: (str, str, str) = (
     "Movement", "Boxes come down, choices fade. Never longer than 0.2 seconds", "animation motion",
@@ -980,9 +980,8 @@ priv fn appearance(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
         line(s, mut v, mut n, TRAY) { mut v =>
             choice(mut v, p, [
                 ("Never", q.tray is .Never, .Tray { v: .Never }),
-                ("Closed", !(q.tray is .Never), .Tray {
-                    v: if q.tray is .Never { .Closed } else { q.tray }
-                }),
+                ("Closed", q.tray is .Closed, .Tray { v: .Closed }),
+                ("Closed or minimized", q.tray is .Both, .Tray { v: .Both }),
             ])
         }
         line(s, mut v, mut n, MOVES) { mut v => toggle(mut v, q.motion, p, .Motion) }

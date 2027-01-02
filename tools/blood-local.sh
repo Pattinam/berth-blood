@@ -40,7 +40,7 @@ fi
 space=$work/space
 mkdir -p "$space/berth"
 rsync -a --delete "$source/pkg/" "$space/pkg/"
-rsync -a --delete --delete-excluded --include "/package.blood" --include "/src/" --include "/src/*.blood" --exclude "*" "$here/" "$space/berth/"
+rsync -a --delete --delete-excluded --include "/package.blood" --include "/src/" --include "/src/*.blood" --include "/src/frame.c" --exclude "*" "$here/" "$space/berth/"
 # In a workspace a package is found by its name, and needs no leave to call back.
 sed -i 's/, source: \.Blood//; s/, allow_callbacks: \[[^]]*\]//' "$space/berth/package.blood"
 printf 'Workspace { members: ["berth", "pkg/**"] }\n' > "$space/workspace.blood"
@@ -51,6 +51,14 @@ taken='if (primary \&\& (mods \& MOD_SUPER) == 0 \&\& (sym == XKB_KEY_q || sym =
 sed -i "s/$taken/if (false) { \/\/ berth: the program's own key/" "$keys"
 grep -q "berth: the program's own key" "$keys" || {
     echo "blood-local.sh: Blood $version treats Ctrl Q in another way: look at $keys, and change this script" >&2; exit 2; }
+# And the desktop draws no frame around the window: berth has its own (see tools/ui/berth_frame.c). If `ui` has changed
+# too much for that, the desktop draws one as before, and berth shows no buttons for the window.
+if patch -s -f --dry-run -d "$space/pkg/ui" -p1 < "$here/tools/ui/ui-frame.patch" > /dev/null; then
+    patch -s -f -d "$space/pkg/ui" -p1 < "$here/tools/ui/ui-frame.patch"
+    cp "$here/tools/ui/berth_frame.c" "$space/pkg/ui/linux/"
+else
+    echo "blood-local.sh: tools/ui/ui-frame.patch does not fit Blood $version: the desktop will draw the window's frame" >&2
+fi
 # No ending: Blood knows Clang by the name.
 cat > "$work/wgpu-clang" <<W
 #!/bin/sh

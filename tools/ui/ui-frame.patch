@@ -1,0 +1,109 @@
+--- a/linux/shell_linux.c
++++ b/linux/shell_linux.c
+@@ -1167,7 +1167,8 @@
+         destroy_shell(s, false);
+         return 0uLL;
+     }
+-    if (s->is_panel && (s->kind == UI_SURFACE_WAYLAND || s->x11_argb_colormap)) {
++    // berth: for the round corners of its window.
++    if (s->kind == UI_SURFACE_WAYLAND || (s->is_panel && s->x11_argb_colormap)) {
+         ui_gpu_enable_transparency(s->gpu);
+     }
+     ui_gpu_set_theme(s->gpu, s->theme_light);
+--- a/linux/wayland_linux.c
++++ b/linux/wayland_linux.c
+@@ -838,6 +838,8 @@
+     return 1uLL;
+ }
+ 
++#include "berth_frame.c"
++
+ static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y) {
+     (void)p;
+     LinuxShell *s = d;
+@@ -848,6 +850,7 @@
+     double us = (double)ui_scale_of(s);
+     s->ptr_x = wl_fixed_to_double(x) / us;
+     s->ptr_y = wl_fixed_to_double(y) / us;
++    berth_enter(s);
+     // Report the entry point so hover and a wheel before motion hit what is under the pointer.
+     push_point(s, EV_MOVE, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
+ }
+@@ -871,6 +874,7 @@
+     double us = (double)ui_scale_of(s);
+     s->ptr_x = wl_fixed_to_double(x) / us;
+     s->ptr_y = wl_fixed_to_double(y) / us;
++    berth_motion(s);
+     push_point(s, EV_MOVE, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
+ }
+ static inline bool wayland_button_code(uint32_t button, uint32_t *out) {
+@@ -886,6 +890,7 @@
+     (void)p; (void)t;
+     LinuxShell *s = d;
+     if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
++    if (berth_button(s, ser, button, state == WL_POINTER_BUTTON_STATE_PRESSED)) return;
+     uint32_t btn = 0u;
+     if (wayland_button_code(button, &btn)) {
+         bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
+@@ -1151,6 +1156,7 @@
+         if (*st == XDG_TOPLEVEL_STATE_MAXIMIZED) s->pending_exact = true;
+         if (xdg_state_bounds_size(*st)) s->pending_fixed = true;
+     }
++    berth_states(s, states);
+ }
+ static void top_close(void *d, struct xdg_toplevel *t) {
+     (void)t;
+@@ -1358,7 +1364,7 @@
+ };
+ #endif
+ 
+-static void deco_configure(void *d, struct zxdg_toplevel_decoration_v1 *deco, uint32_t mode) { (void)d; (void)deco; (void)mode; }
++static void deco_configure(void *d, struct zxdg_toplevel_decoration_v1 *deco, uint32_t mode) { (void)deco; berth_deco(d, mode); }
+ static const struct zxdg_toplevel_decoration_v1_listener deco_l = { .configure = deco_configure };
+ 
+ static void layer_configure(void *data, struct zwlr_layer_surface_v1 *surface,
+@@ -1586,6 +1592,7 @@
+ }
+ 
+ static void destroy_toplevel(LinuxShell *s) {
++    berth_gone(s);
+     if (s->deco) { zxdg_toplevel_decoration_v1_destroy(s->deco); s->deco = NULL; }
+     if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
+     if (s->xdg_surf) { xdg_surface_destroy(s->xdg_surf); s->xdg_surf = NULL; }
+@@ -1609,6 +1616,7 @@
+     xdg_surface_add_listener(s->xdg_surf, &surf_l, s);
+     s->xdg_top = xdg_surface_get_toplevel(s->xdg_surf);
+     if (!s->xdg_top) return false;
++    berth_open(s);
+     xdg_toplevel_add_listener(s->xdg_top, &top_l, s);
+     xdg_toplevel_set_title(s->xdg_top, s->title);
+     xdg_toplevel_set_app_id(s->xdg_top, app_id);
+@@ -1618,9 +1626,7 @@
+         s->deco = zxdg_decoration_manager_v1_get_toplevel_decoration(s->deco_mgr, s->xdg_top);
+         if (s->deco) {
+             zxdg_toplevel_decoration_v1_add_listener(s->deco, &deco_l, s);
+-            uint32_t mode = s->is_panel
+-                ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
+-                : ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
++            uint32_t mode = ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
+             zxdg_toplevel_decoration_v1_set_mode(s->deco, mode);
+         }
+     }
+--- a/linux/shaders.wgsl.inc
++++ b/linux/shaders.wgsl.inc
+@@ -397,6 +397,15 @@
+     out_col = quad_col + out_col * (1.0 - fill_cov);
+     out_col = out_col * clip_cov;
+     if (out_col.a <= 0.0005) { discard; }
++    // berth: the round corners of its window. The desktop blends what the target has encoded, so there the
++    // coverage has to be in that, and not in the light: else the corners get a white fringe.
++    if (out_col.a < 1.0 && max_rad > 0.01 && all(q.rect.xy <= vec2<f32>(0.0)) && all(q.rect.zw >= u.viewport_pt) &&
++        fill.w > 0.999) {
++        let whole = out_col.rgb / out_col.a;
++        out_col = vec4<f32>(txb_srgb_decode(txb_srgb_encode(whole.r) * out_col.a),
++                            txb_srgb_decode(txb_srgb_encode(whole.g) * out_col.a),
++                            txb_srgb_decode(txb_srgb_encode(whole.b) * out_col.a), out_col.a);
++    }
+     // A constant fill has no ramp to band; dither only where the shadow ramp is visible.
+     if (has_shadow) {
+         out_col = vec4<f32>(ign_dither_srgb(in.pos.xy, out_col), out_col.a);

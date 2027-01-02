@@ -461,9 +461,10 @@ priv fn bar(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
         }
         air(mut v, "air")
         // In a narrow window only the glass is left of it, which says enough.
-        let tight = s.w / p.k < 1010.0
+        let room = s.w / p.k - if s.frame.own { berth.frame.BUTTONS } else { 0.0 }
+        let tight = room < 1010.0
         v.row("find", ui.Box {
-            w: if tight { .Hug } else { fixed(p.u(std.num.clamp(s.w / p.k - 760.0, 230.0, 330.0))) }
+            w: if tight { .Hug } else { fixed(p.u(std.num.clamp(room - 760.0, 230.0, 330.0))) }
             h: fixed(p.u(32.0))
             align: .Center
             gap: p.u(9.0)
@@ -485,18 +486,62 @@ priv fn bar(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
             key(mut v, "key", "Ctrl P", p)
         }
         if tight { tip(mut v, "find", "Find anything, or run a command", "Ctrl P") }
-        v.row("settings", ui.Box {
-            w: fixed(p.u(32.0))
-            h: fixed(p.u(32.0))
-            align: .Center
-            justify: .Center
-            style: v.style(ui.Style { hover_bg: .Some(p.sel), radius: 8.0 })
-        }) { mut v =>
-            v.on_click(berth.app.Msg.Settings)
-            v.describe_click_label("Settings")
-            icon(mut v, "sign", "settings", 19.0, p.soft, p)
+        v.row("end", ui.Box { w: .Hug, align: .Center, gap: p.u(8.0) }) { mut v =>
+            v.row("settings", ui.Box {
+                w: fixed(p.u(32.0))
+                h: fixed(p.u(32.0))
+                align: .Center
+                justify: .Center
+                style: v.style(ui.Style { hover_bg: .Some(p.sel), radius: 8.0 })
+            }) { mut v =>
+                v.on_click(berth.app.Msg.Settings)
+                v.describe_click_label("Settings")
+                icon(mut v, "sign", "settings", 19.0, p.soft, p)
+            }
+            tip(mut v, "settings", "Settings", "Ctrl ,")
+            if s.frame.own { caps(s, mut v) }
         }
-        tip(mut v, "settings", "Settings", "Ctrl ,")
+    }
+    if !s.frame.own { return }
+    // Its empty places move the window.
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Left, clicks } => .Send(berth.app.Msg.Wish {
+                w: if clicks == 2 { .Zoom } else { .Move }
+            })
+            .Down { button: .Right, .. } => .Send(berth.app.Msg.Wish { w: .Menu })
+            _ => .Pass
+        }
+    }
+}
+
+/// The window's buttons.
+priv fn caps(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
+    let p = s.pal
+    let (size, zoom) = if s.frame.maximized {
+        ("cap-restore", "Restore")
+    } else {
+        ("cap-max", "Maximize")
+    }
+    let all: [(str, str, berth.app.Msg)] = [
+        ("cap-min", "Minimize", berth.app.Msg.Minimize),
+        (size, zoom, berth.app.Msg.Wish { w: .Zoom }),
+        ("cap-close", "Close", berth.app.Msg.CloseWindow),
+    ]
+    v.row("caps", ui.Box { w: .Hug, align: .Center, gap: p.u(2.0) }) { mut v =>
+        for i in 0..all.len() {
+            v.row_at("cap", i, ui.Box {
+                w: fixed(p.u(30.0))
+                h: fixed(p.u(30.0))
+                align: .Center
+                justify: .Center
+                style: v.style(ui.Style { hover_bg: .Some(p.sel), radius: 8.0 })
+            }) { mut v =>
+                v.on_click(all[i].2.clone())
+                v.describe_click_label(all[i].1)
+                icon(mut v, "sign", all[i].0, 18.0, p.soft, p)
+            }
+        }
     }
 }
 
@@ -1013,7 +1058,12 @@ pub fn everywhere(mut v: ui.View<berth.app.Msg>) {
 pub fn draw(s: berth.app.App, mut v: ui.View<berth.app.Msg>) {
     let p = s.pal
     v.stack("berth", ui.Box {
-        h: .Fill, style: v.style(ui.Style { bg: .Some(p.ground), color: .Some(p.ink) })
+        h: .Fill
+        style: v.style(ui.Style {
+            bg: .Some(p.ground), color: .Some(p.ink), radius: p.corner
+            // On a ground of the same color only this line shows where the window ends.
+            border_w: if p.corner > 0.0 { 1.0 } else { 0.0 }, border: .Some(p.line)
+        })
     }) { mut v =>
         everywhere(mut v)
         let none = ui.Mods {}

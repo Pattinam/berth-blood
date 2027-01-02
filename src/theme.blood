@@ -298,6 +298,8 @@ pub struct Palette {
     pub smoke: ui.Color
     /// Letters and distances are so many times their usual size.
     pub k: f32 = 1.0
+    /// How round the corners of the window are, for what reaches into them.
+    pub corner: f32 = 0.0
 }
 
 pub fn hex(v: u32) -> ui.Color { ui.Color.from_rgb(v, 1.0) }

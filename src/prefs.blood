@@ -156,6 +156,9 @@ pub fn Seen.size(s: Seen) -> (f32, f32) {
     (std.num.clamp(w, 940.0, 8000.0).to_f32(), std.num.clamp(h, 600.0, 8000.0).to_f32())
 }
 
+/// It filled the screen.
+pub fn Seen.maximized(s: Seen) -> bool { s.window.replace(" ", "").ends_with(",true]") }
+
 /// The two folders: settings and state. Empty for the demo and the tests, where nothing is read or
 /// kept.
 pub struct Files { pub config: str = "", pub state: str = "" }

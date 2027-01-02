@@ -419,7 +419,7 @@ test "a button with only an icon says what it does, and the key that does the sa
     assert d.to_rest("$row/opens/open") == "Open web (Enter)"
     assert d.to_rest("$PANEL/project/head/more") == "Everything that can be done with it"
     assert d.to_rest("$PANEL/project/logs-head/size") == "Logs in full size (Z)"
-    assert d.to_rest("berth/page/bar/settings") == "Settings (Ctrl ,)"
+    assert d.to_rest("berth/page/bar/end/settings") == "Settings (Ctrl ,)"
     // Another key, and it is gone.
     d.press("h")
     assert d.s.tip is .None && !d.there("berth/tip/card")

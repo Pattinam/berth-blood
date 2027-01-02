@@ -7,7 +7,7 @@ pub const VERSION: str = "0.1.0"
 pub enum Win { Main }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.os.Libc, std.sys.Host } {
+    provide { ui.WindowHost, std.os.Libc, berth.frame.Desk, std.sys.Host } {
         let args = std.os.args()
         if args.contains("--version") {
             std.sys.Stdio.eprintln("berth-blood $VERSION")
@@ -67,9 +67,10 @@ priv fn letters() -> str needs { std.sys.Env, std.sys.Fs } {
 pub fn run(
     mut s: berth.app.App, move home: berth.home.Home, files: berth.prefs.Files, begun: u64,
     times: bool,
-) needs { std.os.Libc, ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+) needs { std.os.Libc, berth.frame.Desk, ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let fonts = letters()
     let size = s.seen.size()
+    if s.seen.maximized() { berth.frame.ask(.Large) }
     let kids = berth.ssh.Kids.new()
     let asks = berth.asks.Asks.new()
     let r = ui.app.Runner.open<Win, berth.app.Msg>()
@@ -85,6 +86,7 @@ pub fn run(
     let ready = false
     // The pointer is one that moves a line up and down.
     let rows = false
+    s.framed(berth.frame.look())
     while r.next(mut s, |s, mut sh| {
         // What is not named here is closed.
         if s.away { return }
@@ -111,6 +113,8 @@ pub fn run(
         berth.view.draw(s, mut v)
         laid += (std.sys.Clock.now() - from) / 1000
     }, |mut s, move m, mut cmds| {
+        // A window that is made larger or smaller says so by its size.
+        if m is .Size { .. } { s.framed(berth.frame.look()) }
         // Only what somebody does; the time and the sockets wait for nothing.
         if !(
             m is .Ready | .Demo | .Size {
@@ -150,6 +154,17 @@ pub fn run(
                 .Main, |mut sh| { let _ = sh.set_cursor(if over { .ResizeNS } else { .Default }) },
             )
         }
+        // It may be maximized, or no longer, and have the same size.
+        let look = berth.frame.look()
+        if look != s.frame && !s.away {
+            s.framed(look)
+            if look.maximized { s.keep_size() }
+            r.invalidate(.Main)
+        }
+        if s.wish is .Some(w) {
+            s.wish = .None
+            berth.frame.ask(w)
+        }
         if !s.copy.is_empty() {
             let text = std.mem.replace(mut s.copy, "")
             let _ = r.with_window(.Main, |mut sh| { let _ = sh.clipboard_write(text) })
@@ -175,6 +190,7 @@ pub fn run(
                 let _ = home.turn(mut s)
             }
             size = s.seen.size()
+            if s.seen.maximized() { berth.frame.ask(.Large) }
             r.wake_now()
         }
         // The next turn closes the window, and the one after it is without.

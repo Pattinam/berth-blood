@@ -26,8 +26,11 @@ timed at quite the same moment in the two. In the tray the Blood version used 0.
 screen alone, a build from nothing took 33 s in Blood and 3 min 53 s in Rust; after a change, 31 s and 42 s.
 
 What the Blood version cannot do, because `ui` cannot on Linux yet:
-- no title bar of our own (`xdg_toplevel_move` is never asked for): the desktop draws one above ours;
-- it does not hear that it was minimised, so it goes into the tray only when it is closed;
+- no frame of our own: the desktop draws a title bar above ours. `tools/blood-local.sh` changes that in its copy
+  (`tools/ui/`): there our bar moves the window and has its three buttons, and the edges resize it. What is missing
+  beside Rust is the shadow. Without the script, or if Blood has changed too much for it, the desktop's frame is back;
+- it does not hear that the desktop has minimized it, so it goes into the tray only when it is closed, or by its own
+  button;
 - it cannot bring its window to the front: it closes it and opens it anew, and the desktop puts that in front;
 - `ui` keeps Ctrl Q and only says that the window was closed: `tools/blood-local.sh` changes that in its copy, and
   without the script Ctrl Q leads into the tray;

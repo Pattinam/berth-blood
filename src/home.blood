@@ -1,9 +1,10 @@
 /// The window, and what stays of berth without it: its links to the computers, what it is doing,
 /// and the icon in the tray. As in Rust (`src/home.rs`).
 ///
-/// Two things `ui` has no way to do on Linux. It never hears that a window was minimised, so berth
-/// goes into the tray only when it is closed. And it cannot bring a window to the front: berth then
-/// closes it and opens it anew, which the desktop puts in front.
+/// Two things `ui` has no way to do on Linux. It never hears that the desktop has minimized a
+/// window, so berth goes into the tray only when it is closed, or by its own button
+/// (`frame.blood`). And it cannot bring a window to the front: berth then closes it and opens it
+/// anew, which the desktop puts in front.
 namespace berth.home
 
 pub struct Home {

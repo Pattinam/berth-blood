@@ -75,6 +75,9 @@ pub enum Set {
 pub enum Msg {
     Quit
     CloseWindow
+    /// The other buttons of the window, and a press on its bar.
+    Minimize
+    Wish { w: berth.frame.Wish }
     Size { w: f32, h: f32, focused: bool }
     /// A socket has something to say, or it is time to look.
     Ready
@@ -543,6 +546,9 @@ pub struct App {
     /// The desktop may have become dark or light.
     pub dusk: bool = false
     pub focused: bool = true
+    /// How the window is, and what is asked of the desktop for it.
+    pub frame: berth.frame.Look = berth.frame.Look {}
+    pub wish: Option<berth.frame.Wish> = .None
     /// Links to computers that are no longer in the settings, on their way out.
     pub leaving: Vec<berth.feed.Feed> = []
 }
@@ -565,6 +571,7 @@ pub fn App.dress(mut s: App) {
     let dark = match s.prefs.mode { .System => s.night, .Dark => true, .Light => false }
     let i = berth.theme.find(if dark { s.prefs.dark } else { s.prefs.light }, dark)
     s.pal = berth.theme.Palette.of(i, s.prefs.text.to_f32() / 100.0)
+    s.pal.corner = s.frame.corner()
 }
 
 /// A site for this computer and for each in the settings.
@@ -1292,6 +1299,8 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Quit => s.quit = true
         .CloseWindow => if s.stays() { s.goes_away() } else { s.quit = true }
+        .Minimize => s.put_by()
+        .Wish { w } => s.wish = .Some(w)
         .Ready => s.ready = true
         .Demo => berth.demo.goes_on(mut s)
         .Size { w, h, focused } => {
@@ -1300,7 +1309,7 @@ pub fn App.on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if focused && !s.focused { s.dusk = true }
             if s.focused && !focused { s.left = true }
             s.focused = focused
-            s.seen.window = "[$w,$h,false]"
+            s.keep_size()
             if s.slide > 0 { s.show_chosen() }
         }
         .Down => if s.finder {

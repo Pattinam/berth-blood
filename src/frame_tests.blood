@@ -1,0 +1,56 @@
+/// The window's own frame: what the desktop says of it, and what its buttons do.
+namespace berth.frame_tests
+
+priv fn app() -> berth.app.App {
+    let s = berth.app.App.new(berth.demo.prefs(), berth.prefs.Seen.new(), true)
+    berth.demo.start(mut s, 1)
+    s
+}
+
+test "corners are round only where the window lies free" {
+    assert berth.frame.read(0u32) == berth.frame.Look {} && berth.frame.read(0u32).corner() == 0.0
+    assert berth.frame.read(1u32).own && berth.frame.read(1u32).corner() == berth.frame.RADIUS
+    assert berth.frame.read(3u32).maximized && berth.frame.read(3u32).corner() == 0.0
+    assert berth.frame.read(5u32).fixed && berth.frame.read(5u32).corner() == 0.0
+}
+
+test "another theme keeps the corners" {
+    let s = app()
+    s.framed(berth.frame.read(1u32))
+    let cmds = ui.Cmds.new<berth.app.Msg>()
+    s.on(.Set { to: .Mode { v: .Dark } }, mut cmds)
+    assert s.pal.dark && s.pal.corner == berth.frame.RADIUS
+}
+
+test "the button puts the window into the tray only if the settings say so" {
+    for (tray, panel, away) in [
+        (berth.prefs.Tray.Both, true, true), (berth.prefs.Tray.Both, false, false),
+        (berth.prefs.Tray.Closed, true, false), (berth.prefs.Tray.Never, true, false)
+    ] {
+        let s = app()
+        s.prefs.tray = tray
+        s.panel = panel
+        let cmds = ui.Cmds.new<berth.app.Msg>()
+        s.on(.Minimize, mut cmds)
+        assert s.away == away && !s.quit
+        assert (s.wish is .Some(.Minimize)) == !away
+    }
+}
+
+test "a maximized window keeps the size it goes back to" {
+    let s = app()
+    let cmds = ui.Cmds.new<berth.app.Msg>()
+    s.framed(berth.frame.read(1u32))
+    s.on(.Size { w: 1100.0, h: 700.0, focused: true }, mut cmds)
+    assert s.seen.size() == (1100.0, 700.0) && !s.seen.maximized()
+    s.framed(berth.frame.read(3u32))
+    s.on(.Size { w: 1920.0, h: 1148.0, focused: true }, mut cmds)
+    assert s.w == 1920.0 && s.seen.size() == (1100.0, 700.0) && s.seen.maximized()
+    // Against an edge of the screen it is not maximized, and its size is not its own either.
+    s.framed(berth.frame.read(5u32))
+    s.on(.Size { w: 960.0, h: 1148.0, focused: true }, mut cmds)
+    assert s.seen.size() == (1100.0, 700.0) && !s.seen.maximized()
+    s.framed(berth.frame.read(1u32))
+    s.on(.Size { w: 1200.0, h: 800.0, focused: true }, mut cmds)
+    assert s.seen.size() == (1200.0, 800.0) && !s.seen.maximized()
+}
