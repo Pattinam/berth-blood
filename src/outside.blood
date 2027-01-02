@@ -85,7 +85,7 @@ priv fn new_file(path: str) -> i32 needs { std.sys.Fs } {
 }
 
 /// Takes the body into the file, as far as it has come. Whether it could be written.
-priv fn pour(mut a: berth.call.Asked) -> bool needs { std.sys.Fs } {
+priv fn pour(mut a: berth.call.Asked) -> bool needs { std.os.Libc, std.sys.Fs } {
     if a.wire.status != 200 || a.wire.body.is_empty() { return true }
     let some = std.mem.take(mut a.wire.body)
     let fd = std.os.from_raw(a.file)
@@ -99,7 +99,7 @@ priv fn pour(mut a: berth.call.Asked) -> bool needs { std.sys.Fs } {
 }
 
 /// The file has its name only when it is whole.
-priv fn finish(a: berth.call.Asked, good: bool) -> bool needs { std.sys.Fs } {
+priv fn finish(a: berth.call.Asked, good: bool) -> bool needs { std.os.Libc, std.sys.Fs } {
     let fd = std.os.from_raw(a.file)
     let whole = good && (try {
         std.sys.Fs.sync(fd, .Stable)?
@@ -115,7 +115,7 @@ priv fn finish(a: berth.call.Asked, good: bool) -> bool needs { std.sys.Fs } {
 }
 
 /// Sends the short questions that were written down.
-priv fn send(mut s: berth.app.App) needs { std.sys.Unix, std.sys.Net, std.sys.Fs } {
+priv fn send(mut s: berth.app.App) needs { std.os.Libc, std.sys.Unix, std.sys.Net, std.sys.Fs } {
     let details: u64 = 0
     for a in s.asked { if a.call.to is .Details { .. } { details += 1 } }
     let wait: Vec<berth.call.Call> = []
@@ -158,7 +158,9 @@ priv fn send(mut s: berth.app.App) needs { std.sys.Unix, std.sys.Net, std.sys.Fs
 }
 
 /// Takes the answers that are there. Whether one was.
-priv fn hear(mut s: berth.app.App) -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
+priv fn hear(
+    mut s: berth.app.App
+) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock } {
     let new = false
     let k: u64 = 0
     while k < s.asked.len() {
@@ -210,7 +212,7 @@ pub fn turn(
     mut kids: berth.ssh.Kids,
     mut asks: berth.asks.Asks,
     files: berth.prefs.Files,
-) -> bool needs { std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process } {
+) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process } {
     clock(mut s)
     let new = false
     if s.left {

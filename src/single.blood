@@ -117,7 +117,7 @@ pub fn Door.wires(d: Door, mut out: Vec<i32>) {
 }
 
 /// Lets in who has come. Whether one of them wants to see berth.
-pub fn Door.turn(mut d: Door, now: u64) -> bool needs { std.sys.Unix, std.sys.Net } {
+pub fn Door.turn(mut d: Door, now: u64) -> bool needs { std.os.Libc, std.sys.Unix, std.sys.Net } {
     if d.raw < 0 { return false }
     let fd = std.os.from_raw(d.raw)
     for _ in 0..8u64 {
@@ -161,7 +161,7 @@ pub fn Door.turn(mut d: Door, now: u64) -> bool needs { std.sys.Unix, std.sys.Ne
     show
 }
 
-pub fn Door.shut(mut d: Door) needs { std.sys.Net } {
+pub fn Door.shut(mut d: Door) needs { std.os.Libc, std.sys.Net } {
     for g in d.guests { berth.http.close(g.raw) }
     d.guests = []
     berth.http.close(d.raw)

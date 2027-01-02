@@ -879,7 +879,7 @@ fn App.listing(mut s: App, i: u64, all: Vec<berth.podman.Container>, empty: Vec<
     let remembered = Map.new<str, u64>()
     let uses: Vec<Use> = []
     for c in all {
-        if old.get_view(c.name) is .Some(m) { remembered.insert(c.name.clone(), m.to_owned()) }
+        if old.get_view(c.name) is .Some(m) { remembered.insert(c.name.clone(), m) }
         let last = old.get(c.name) ?? 0
         let u = Use { id: c.id.clone() }
         if s.sites[i].use_at(c.id) is .Some(j) {

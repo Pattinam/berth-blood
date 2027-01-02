@@ -40,7 +40,7 @@ pub struct Tray {
 /// Puts the icon up.
 pub fn put_up(
     id: str, lines: Vec<str>,
-) -> Tray needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+) -> Tray needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
     let place = berth.bus.place(
         std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "", std.sys.Env.var("XDG_RUNTIME_DIR") ?? "",
     )
@@ -479,7 +479,7 @@ pub fn Tray.hear(mut t: Tray, m: berth.bus.Message, mut asked: Vec<Asked>) {
 }
 
 /// Hears what has come, and answers.
-pub fn Tray.turn(mut t: Tray, mut asked: Vec<Asked>) needs { std.sys.Net } {
+pub fn Tray.turn(mut t: Tray, mut asked: Vec<Asked>) needs { std.os.Libc, std.sys.Net } {
     for m in t.line.pump() { t.hear(m, mut asked) }
     if t.line.raw < 0 { t.panel = false }
     t.line.flush()

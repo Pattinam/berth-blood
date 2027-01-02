@@ -28,7 +28,7 @@ pub struct Wire {
 pub fn Wire.new(raw: i32) -> Wire { Wire { raw } }
 
 /// Asks for `path`. `raw` is -1 when nobody answers at the socket.
-pub fn ask(socket: str, path: str) -> Wire needs { std.sys.Unix, std.sys.Net } {
+pub fn ask(socket: str, path: str) -> Wire needs { std.os.Libc, std.sys.Unix, std.sys.Net } {
     send(socket, "GET", path, "")
 }
 
@@ -36,7 +36,7 @@ pub fn ask(socket: str, path: str) -> Wire needs { std.sys.Unix, std.sys.Net } {
 /// JSON that Podman reads.
 pub fn send(
     socket: str, how: str, path: str, give: str,
-) -> Wire needs { std.sys.Unix, std.sys.Net } {
+) -> Wire needs { std.os.Libc, std.sys.Unix, std.sys.Net } {
     let got = try std.sys.Unix.connect(socket)
     match move got {
         .Err(_) => Wire.new(-1)
@@ -58,12 +58,12 @@ pub fn send(
     }
 }
 
-pub fn close(raw: i32) needs { std.sys.Net } {
+pub fn close(raw: i32) needs { std.os.Libc, std.sys.Net } {
     if raw >= 0 { std.sys.Net.close(move std.os.from_raw(raw)) ?? () }
 }
 
 /// Takes what has come, but not for ever: the window has to be drawn too.
-pub fn Wire.pump(mut w: Wire) needs { std.sys.Net } {
+pub fn Wire.pump(mut w: Wire) needs { std.os.Libc, std.sys.Net } {
     if w.raw < 0 || w.over { return }
     let fd = std.os.from_raw(w.raw)
     let some = std.bytes.Bytes.with_capacity(65536)

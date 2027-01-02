@@ -315,7 +315,7 @@ pub fn place(address: str, folder: str) -> str {
 }
 
 /// Goes to the bus and says who we are; the bus asks the system whether it is true.
-pub fn Line.open(place: str) -> Line needs { std.sys.Unix, std.sys.Net } {
+pub fn Line.open(place: str) -> Line needs { std.os.Libc, std.sys.Unix, std.sys.Net } {
     let l = Line {}
     if place.is_empty() { return move l }
     let got = try std.sys.Unix.connect(place)
@@ -336,7 +336,7 @@ pub fn Line.open(place: str) -> Line needs { std.sys.Unix, std.sys.Net } {
     move l
 }
 
-pub fn Line.shut(mut l: Line) needs { std.sys.Net } {
+pub fn Line.shut(mut l: Line) needs { std.os.Libc, std.sys.Net } {
     berth.http.close(l.raw)
     l.raw = -1
 }
@@ -350,7 +350,7 @@ pub fn Line.post(mut l: Line, move m: Message) -> u32 {
 }
 
 /// Sends what waits, as much as is taken now.
-pub fn Line.flush(mut l: Line) needs { std.sys.Net } {
+pub fn Line.flush(mut l: Line) needs { std.os.Libc, std.sys.Net } {
     if l.raw < 0 || l.going.is_empty() { return }
     let all = std.bytes.Bytes.from_vec(std.mem.take(mut l.going))
     let fd = std.os.from_raw(l.raw)
@@ -404,7 +404,7 @@ pub fn Line.feed(mut l: Line, more: [u8], mut out: Vec<Message>) -> bool {
 }
 
 /// Takes what has come.
-pub fn Line.pump(mut l: Line) -> Vec<Message> needs { std.sys.Net } {
+pub fn Line.pump(mut l: Line) -> Vec<Message> needs { std.os.Libc, std.sys.Net } {
     let out: Vec<Message> = []
     if l.raw < 0 { return move out }
     let fd = std.os.from_raw(l.raw)

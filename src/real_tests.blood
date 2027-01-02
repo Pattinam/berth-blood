@@ -7,14 +7,14 @@ namespace berth.real_tests
 /// One question, and its whole answer.
 priv fn ask(
     socket: str, how: str, path: str,
-) -> berth.call.Answer needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+) -> berth.call.Answer needs { std.os.Libc, std.sys.Unix, std.sys.Net, std.sys.Clock } {
     give(socket, how, path, "")
 }
 
 /// The same with something that Podman reads.
 priv fn give(
     socket: str, how: str, path: str, json: str,
-) -> berth.call.Answer needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+) -> berth.call.Answer needs { std.os.Libc, std.sys.Unix, std.sys.Net, std.sys.Clock } {
     let w = berth.http.send(socket, how, "${berth.podman.API}$path", json)
     if w.raw < 0 { return berth.call.refused("no socket") }
     let until = std.sys.Clock.now() + 30_000_000_000
@@ -29,14 +29,14 @@ priv fn give(
 
 priv fn listed(
     socket: str
-) -> Vec<berth.podman.Container> needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+) -> Vec<berth.podman.Container> needs { std.os.Libc, std.sys.Unix, std.sys.Net, std.sys.Clock } {
     berth.podman.containers(ask(socket, "GET", "/containers/json?all=true").body) ?? Vec.new()
 }
 
 /// Does it to all whose name begins so; says what happened, as `name:phase`.
 priv fn does(
     socket: str, what: berth.act.What, start: str,
-) -> Vec<str> needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+) -> Vec<str> needs { std.os.Libc, std.sys.Unix, std.sys.Net, std.sys.Clock } {
     let all = [c.clone() for c in listed(socket) if c.name.starts_with(start)]
     let r = berth.act.Run.new(1, "", what, [c.id.clone() for c in all])
     let out: Vec<str> = []
@@ -77,7 +77,9 @@ priv fn at(all: Vec<str>, what: str) -> u64 {
     0
 }
 
-priv fn running(socket: str, start: str) -> u64 needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+priv fn running(
+    socket: str, start: str,
+) -> u64 needs { std.os.Libc, std.sys.Unix, std.sys.Net, std.sys.Clock } {
     let n: u64 = 0
     for c in listed(socket) { if c.name.starts_with(start) && c.state is .Running { n += 1 } }
     n
@@ -85,7 +87,7 @@ priv fn running(socket: str, start: str) -> u64 needs { std.sys.Unix, std.sys.Ne
 
 @timeout(secs: 120)
 test "a real project starts in order and stops in reverse" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let .Some(socket) = std.sys.Env.var("BERTH_TEST_SOCKET") else { return }
         let did = does(socket, .Start, "orchard-")
         assert at(did, "orchard-db:ready") < at(did, "orchard-api:starting")
@@ -120,7 +122,7 @@ test "a real project starts in order and stops in reverse" {
 /// It fetches two small images from docker.io.
 @timeout(secs: 120)
 test "a real image is compared and fetched" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let .Some(socket) = std.sys.Env.var("BERTH_TEST_SOCKET") else { return }
         let name = "docker.io/library/busybox:1.35"
         let w = berth.http.send(
@@ -174,7 +176,7 @@ priv fn words(l: str) -> Vec<str> {
 /// Makes it and starts it, as the sheet does: its id, or why not.
 priv fn run(
     socket: str, p: berth.run_image.Plan,
-) -> (str, str) needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+) -> (str, str) needs { std.os.Libc, std.sys.Unix, std.sys.Net, std.sys.Clock } {
     let a = give(socket, "POST", "/containers/create", berth.run_image.spec(p))
     if !a.good { return ("", berth.act.plainly(a.why)) }
     let id = berth.run_image.made(a.body)
@@ -186,7 +188,7 @@ priv fn run(
 
 priv fn looked(
     socket: str, id: str,
-) -> berth.podman.Details needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+) -> berth.podman.Details needs { std.os.Libc, std.sys.Unix, std.sys.Net, std.sys.Clock } {
     if berth.podman.details(ask(socket, "GET", "/containers/$id/json").body) is .Some(d) {
         return d
     }
@@ -196,7 +198,7 @@ priv fn looked(
 
 @timeout(secs: 120)
 test "real containers are made and run" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let .Some(socket) = std.sys.Env.var("BERTH_TEST_SOCKET") else { return }
         let image = "docker.io/library/alpine:3.25.1"
         assert berth.run_image.wants(

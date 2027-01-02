@@ -32,7 +32,7 @@ pub fn Home.waits(h: Home) -> bool { h.tray.line.waits() }
 /// is something new to draw.
 pub fn Home.turn(
     mut h: Home, mut s: berth.app.App,
-) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+) -> bool needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
     if h.name.is_empty() { return false }
     let wanted = !(s.prefs.tray is .Never)
     if wanted != h.up {
@@ -58,7 +58,7 @@ pub fn Home.turn(
     !asked.is_empty()
 }
 
-pub fn Home.shut(mut h: Home) needs { std.sys.Net } {
+pub fn Home.shut(mut h: Home) needs { std.os.Libc, std.sys.Net } {
     h.tray.line.shut()
     h.door.shut()
 }

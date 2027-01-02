@@ -12,7 +12,7 @@ what `ui` cannot do on Linux yet.
 
 ## Try it
 
-It needs Linux with Wayland, Blood 0.0.25, Clang, and [wgpu-native](https://github.com/gfx-rs/wgpu-native) v29
+It needs Linux with Wayland, Blood 0.0.30, Clang, and [wgpu-native](https://github.com/gfx-rs/wgpu-native) v29
 unpacked in `~/.local/wgpu-native`:
 
     git clone https://github.com/pattinam/berth-blood && cd berth-blood

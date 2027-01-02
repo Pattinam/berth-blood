@@ -39,7 +39,7 @@ pub fn talk(mut s: berth.app.App, from: u64, n: u64) {
 }
 
 pub fn main() {
-    provide { ui.WindowHost, std.sys.Host } {
+    provide { ui.WindowHost, std.os.Libc, std.sys.Host } {
         let s = berth.app.App.new(berth.demo.prefs(), berth.prefs.Seen.new(), true)
         berth.outside.clock(mut s)
         berth.demo.start(mut s, 45)

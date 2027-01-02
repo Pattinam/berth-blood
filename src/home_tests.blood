@@ -47,7 +47,7 @@ test "what each computer does is said in short" {
 }
 
 test "the second shows the first and ends" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let me = std.sys.Fs.read_link("/proc/self") ?? "0"
         let folder = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/berth-single-$me"
         assert (try std.sys.Fs.create_dir(folder)) is .Ok(_)

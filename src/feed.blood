@@ -123,7 +123,7 @@ pub fn Feed.end_logs(mut f: Feed) {
 /// Reads one log and, if `last` is not 0, what is added to it.
 priv fn Feed.read_log(
     mut f: Feed, who: u64, id: str, how: str, last: u64, why: str,
-) needs { std.sys.Unix, std.sys.Net } {
+) needs { std.os.Libc, std.sys.Unix, std.sys.Net } {
     let wire = berth.http.ask(
         f.socket,
         "${berth.podman.API}/containers/${berth.http.part(id)}/logs?stdout=true&stderr=true&timestamps=true&$how",
@@ -141,7 +141,9 @@ priv fn Feed.read_log(
 }
 
 /// Follows the logs of some containers, as they are written.
-pub fn Feed.follow(mut f: Feed, ids: Vec<str>, last: u64) needs { std.sys.Unix, std.sys.Net } {
+pub fn Feed.follow(
+    mut f: Feed, ids: Vec<str>, last: u64,
+) needs { std.os.Libc, std.sys.Unix, std.sys.Net } {
     f.end_logs()
     if f.socket.is_empty() { return }
     // An empty one has no container, and its place is kept.
@@ -154,7 +156,7 @@ pub fn Feed.follow(mut f: Feed, ids: Vec<str>, last: u64) needs { std.sys.Unix, 
 /// seconds.
 pub fn Feed.between(
     mut f: Feed, who: u64, id: str, from: i64, to: i64,
-) needs { std.sys.Unix, std.sys.Net } {
+) needs { std.os.Libc, std.sys.Unix, std.sys.Net } {
     f.end_logs()
     if !f.socket.is_empty() && !id.is_empty() {
         f.read_log(who, id, "since=${from / 1000}&until=${to / 1000 + 1}&tail=5000", 0, "")
@@ -175,7 +177,9 @@ priv fn Feed.lose(mut f: Feed, why: str, now: u64, mut news: Vec<News>) {
 }
 
 /// Asks for the events first and then for the list, so that nothing slips in between.
-priv fn Feed.begin(mut f: Feed, now: u64, mut news: Vec<News>) needs { std.sys.Unix, std.sys.Net } {
+priv fn Feed.begin(
+    mut f: Feed, now: u64, mut news: Vec<News>,
+) needs { std.os.Libc, std.sys.Unix, std.sys.Net } {
     let kinds = "%7B%22type%22%3A%5B%22container%22%2C%22pod%22%5D%7D"
     f.events = berth.http.ask(f.socket, "${berth.podman.API}/events?stream=true&filters=$kinds")
     if f.events.raw < 0 {
@@ -187,7 +191,7 @@ priv fn Feed.begin(mut f: Feed, now: u64, mut news: Vec<News>) needs { std.sys.U
 
 pub fn Feed.turn(
     mut f: Feed, now: u64, mut news: Vec<News>,
-) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Env } {
+) needs { std.os.Libc, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Env } {
     f.turns += 1
     for g in f.grave { if g.1 + 2 <= f.turns { berth.http.close(g.0) } }
     let t = f.turns
@@ -272,7 +276,7 @@ pub fn Feed.turn(
 /// Podman can not follow every kind of log. What was written until now it has all the same.
 priv fn Feed.log_ended(
     mut f: Feed, l: Log, good: bool, mut news: Vec<News>,
-) needs { std.sys.Unix, std.sys.Net } {
+) needs { std.os.Libc, std.sys.Unix, std.sys.Net } {
     let why = if good || l.wire.status == 0 {
         ""
     } else {
@@ -327,7 +331,7 @@ priv fn Feed.listed(mut f: Feed, now: u64, mut news: Vec<News>) {
 
 priv fn Feed.measure(
     mut f: Feed, now: u64, mut news: Vec<News>,
-) needs { std.sys.Unix, std.sys.Net, std.sys.Fs } {
+) needs { std.os.Libc, std.sys.Unix, std.sys.Net, std.sys.Fs } {
     if f.every != f.measuring {
         let old = std.mem.replace(mut f.figures, berth.http.Wire.new(-1))
         bury(mut f, old)

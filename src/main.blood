@@ -7,7 +7,7 @@ pub const VERSION: str = "0.1.0"
 pub enum Win { Main }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host } {
+    provide { ui.WindowHost, std.os.Libc, std.sys.Host } {
         let args = std.os.args()
         if args.contains("--version") {
             std.sys.Stdio.eprintln("berth-blood $VERSION")
@@ -67,7 +67,7 @@ priv fn letters() -> str needs { std.sys.Env, std.sys.Fs } {
 pub fn run(
     mut s: berth.app.App, move home: berth.home.Home, files: berth.prefs.Files, begun: u64,
     times: bool,
-) needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+) needs { std.os.Libc, ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let fonts = letters()
     let size = s.seen.size()
     let kids = berth.ssh.Kids.new()
@@ -90,8 +90,8 @@ pub fn run(
         if s.away { return }
         sh.window_with(.Main, "Berth (Blood)", ui.app.WindowSpec {
             kind: .Standard {
-                initial_size: ui.app.Size { w: size.0, h: size.1 }
-                min: .Some(ui.app.Size { w: 940.0, h: 600.0 })
+                initial_size: ui.Size { w: size.0, h: size.1 }
+                min: .Some(ui.Size { w: 940.0, h: 600.0 })
             }
             theme: if s.pal.dark { .Dark } else { .Light }
             motion: if s.prefs.motion { .Full } else { .Instant }
